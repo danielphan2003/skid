@@ -13,8 +13,9 @@ websockets for Codex.
   routes to the Claude or Codex OAuth credential whose weekly quota resets
   first, so expiring quota is spent before quota that still has days left.
   Credentials whose window is unknown are routed to in ID order until each one
-  answers and reports its window. API keys come last. Exhausted credentials are
-  skipped through upstream's normal cooldown.
+  answers and reports its window. API keys, other providers, and credentials
+  that never report a weekly window come after those, in ID order. Exhausted
+  credentials are skipped through upstream's normal cooldown.
 
 Everything else is upstream configuration:
 
