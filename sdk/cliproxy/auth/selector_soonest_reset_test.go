@@ -144,6 +144,60 @@ func TestSoonestResetSelectorFindsCodexWeeklyWindowByLength(t *testing.T) {
 	}
 }
 
+// The manager's scheduler fast path only implements the built-in strategies, so
+// soonest-reset must reach Pick through the manager with and without affinity.
+func pickSoonestResetThroughManager(t *testing.T, selector Selector, mixed bool) []string {
+	t.Helper()
+	now := time.Now()
+	manager := NewManager(nil, selector, nil)
+	manager.executors["claude"] = schedulerTestExecutor{provider: "claude"}
+	for _, auth := range []*Auth{
+		soonestResetOAuth("a", "claude", claudeWeeklyReset(now.Add(96*time.Hour))),
+		soonestResetOAuth("b", "claude", claudeWeeklyReset(now.Add(13*time.Hour))),
+		soonestResetOAuth("c", "claude", claudeWeeklyReset(now.Add(48*time.Hour))),
+	} {
+		if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+			t.Fatalf("Register() error = %v", errRegister)
+		}
+	}
+	var picks []string
+	for i := 0; i < 4; i++ {
+		var picked *Auth
+		var errPick error
+		if mixed {
+			picked, _, _, errPick = manager.pickNextMixed(context.Background(), []string{"claude"}, "", cliproxyexecutor.Options{}, nil)
+		} else {
+			picked, _, errPick = manager.pickNext(context.Background(), "claude", "", cliproxyexecutor.Options{}, nil)
+		}
+		if errPick != nil {
+			t.Fatalf("pick error = %v", errPick)
+		}
+		picks = append(picks, picked.ID)
+	}
+	return picks
+}
+
+func TestSoonestResetSelectorThroughManager(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		selector func() Selector
+		mixed    bool
+	}{
+		"single":          {selector: func() Selector { return &SoonestResetSelector{} }},
+		"mixed":           {selector: func() Selector { return &SoonestResetSelector{} }, mixed: true},
+		"single affinity": {selector: func() Selector { return NewSessionAffinitySelector(&SoonestResetSelector{}) }},
+	}
+	for name, tc := range cases {
+		picks := pickSoonestResetThroughManager(t, tc.selector(), tc.mixed)
+		for _, id := range picks {
+			if id != "b" {
+				t.Fatalf("%s: picks = %v, want all b (resets soonest)", name, picks)
+			}
+		}
+	}
+}
+
 func TestSoonestResetSelectorRanksAPIKeysLast(t *testing.T) {
 	t.Parallel()
 
