@@ -93,9 +93,29 @@ func TestSoonestResetSelectorProbesCredentialAfterWindowRolls(t *testing.T) {
 	now := time.Now()
 	selector := &SoonestResetSelector{}
 	rolled := soonestResetOAuth("b", "claude", claudeWeeklyReset(now.Add(-time.Minute)))
+	rolled.Quota.ObservedAt = now.Add(-time.Hour)
 	pending := soonestResetOAuth("a", "claude", claudeWeeklyReset(now.Add(time.Hour)))
 	if got := pickSoonestReset(t, selector, "claude", pending, rolled); got != "b" {
 		t.Fatalf("Pick() = %q, want b (window rolled over, reset unknown)", got)
+	}
+}
+
+func TestSoonestResetSelectorStopsProbingWhenNewWindowIsNotReported(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	selector := &SoonestResetSelector{}
+	rolled := soonestResetOAuth("a", "claude", claudeWeeklyReset(now.Add(-time.Hour)))
+	rolled.Quota.ObservedAt = now.Add(-2 * time.Hour)
+	other := soonestResetOAuth("b", "claude", claudeWeeklyReset(now.Add(90*time.Hour)))
+	if got := pickSoonestReset(t, selector, "claude", rolled, other); got != "a" {
+		t.Fatalf("Pick() = %q, want a (probe after rollover)", got)
+	}
+
+	// The probe answered, but without weekly headers.
+	rolled.Quota = QuotaState{ObservedAt: now, Signals: map[string]string{"Anthropic-Ratelimit-Unified-5h-Utilization": "0.1"}}
+	if got := pickSoonestReset(t, selector, "claude", rolled, other); got != "b" {
+		t.Fatalf("Pick() = %q, want b (known reset ranks above a credential that stopped reporting)", got)
 	}
 }
 

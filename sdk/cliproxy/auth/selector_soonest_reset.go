@@ -18,10 +18,12 @@ const codexWeeklyWindowMinutes = 10080
 //
 // Credentials are ranked in three tiers:
 //  1. Claude/Codex OAuth credentials whose weekly reset is unknown, because they
-//     have not answered since startup or their last known window already rolled
-//     over. One request teaches the selector their window.
+//     have not answered since startup or their last known window rolled over
+//     before their latest answer. A completed request teaches the selector the
+//     window.
 //  2. Credentials with a known future weekly reset, soonest first.
-//  3. Everything else (API keys, providers without quota headers).
+//  3. Everything else: API keys, providers without quota headers, and
+//     credentials that answered without reporting a weekly window.
 //
 // Ties keep the candidate order, which is sorted by ID, so concurrent requests
 // stick to one credential instead of fanning out across all of them. Exhausted
@@ -74,6 +76,9 @@ func (s *SoonestResetSelector) rankLocked(auth *Auth, now time.Time) (int, time.
 	switch {
 	case known && reset.After(now):
 		return 2, reset
+	case known && auth.Quota.ObservedAt.After(reset):
+		// Answered since its window rolled over without reporting the new one.
+		return 3, time.Time{}
 	case known || auth.Quota.ObservedAt.IsZero():
 		return 1, time.Time{}
 	default:
