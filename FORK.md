@@ -1,8 +1,9 @@
 # skid
 
 A thin fork of [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
-It adds one routing strategy, per-client model scopes and a client setup
-script, and nothing else, so it rebases onto upstream cleanly.
+It adds one routing strategy, per-client model scopes, a client setup script
+and a native OpenCode Go upstream, and keeps each in its own files, so it
+rebases onto upstream cleanly.
 It follows the multi-account setup Theo describes in
 ["If you have a Claude sub, watch this"](https://www.youtube.com/watch?v=D8PikZ1KhUo):
 spend the quota that resets soonest, keep sessions on one account, and use
@@ -11,12 +12,13 @@ websockets for Codex.
 ## What differs from upstream
 
 - `routing.strategy: soonest-reset` (`sdk/cliproxy/auth/selector_soonest_reset.go`):
-  routes to the Claude or Codex OAuth credential whose weekly quota resets
-  first, so expiring quota is spent before quota that still has days left.
-  Credentials whose window is unknown are routed to in ID order until each one
-  answers and reports its window. API keys, other providers, and credentials
-  that never report a weekly window come after those, in ID order. Exhausted
-  credentials are skipped through upstream's normal cooldown.
+  routes to the Claude or Codex OAuth credential, or OpenCode Go key, whose
+  weekly quota resets first, so expiring quota is spent before quota that still
+  has days left. Credentials whose window is unknown are routed to in ID order
+  until each one answers and reports its window. Other API keys, other
+  providers, and credentials that never report a weekly window come after
+  those, in ID order. Exhausted credentials are skipped through upstream's
+  normal cooldown.
 - `access.model-scopes` (`internal/config/api_key_model_scope.go`,
   `sdk/api/handlers/model_scope.go`): limits what each client can list and
   call, so each coding CLI sees only its own family of models and the Claude
@@ -107,6 +109,9 @@ websockets for Codex.
   With header-picked model scopes, each CLI then sees only its own models.
   The scripts hold no secret. Upstream code touched: one line in
   `server_routes.go`.
+- OpenCode Go as a native upstream (`internal/opencodego/`,
+  `internal/runtime/executor/opencode_go_executor.go`,
+  `sdk/cliproxy/service_opencode_go.go`). See [below](#opencode-go).
 
 Everything else is upstream configuration:
 
@@ -120,6 +125,71 @@ Everything else is upstream configuration:
   Its strategy dropdown doesn't list `soonest-reset`, so it shows
   `round-robin`. It only writes fields you edit, so the setting survives.
 
+## OpenCode Go
+
+An `openai-compatibility` entry named `opencode-go` is served natively. Every
+other entry stays generic, and so does this one under any other name:
+
+```yaml
+api-keys:
+  openai-compatibility:
+    - name: opencode-go
+      prefix: opencode-go # clients ask for opencode-go/<model>
+      base-url: https://opencode.ai/inference/go/openai/v1
+      keys:
+        - api-key: "<Go key>"
+        - api-key: "<another Go subscription's key>"
+```
+
+The entry keeps everything the generic provider does: its keys, editing in the
+dashboard, and Chat Completions translation (Go translates for models whose own
+API differs). On top of that:
+
+- **Models** come from Go's catalog, `https://opencode.ai/inference/go/v1/models`,
+  fetched when the entry appears and hourly after. The entry needs no `models`;
+  any it lists keep their settings, and the catalog adds the rest. A failed
+  fetch keeps the last list. Before the first fetch succeeds, only the entry's
+  own `models` are served.
+- **`x-opencode-session`**, the conversation ID Go routes and caches by, is set
+  on every request (`internal/opencodego/session.go`):
+  1. a value the client sends itself (OpenCode, Hermes, Pi) is forwarded as is;
+  2. otherwise the conversation identity skid derives for session affinity
+     (Claude Code, Codex, OpenCode and Pi headers, body signals, or the hash of
+     the conversation's opening), with a subagent or fork resolving to its
+     parent's ID, so they share Go's prompt cache;
+  3. with no such signal, no header. Never a per-request or constant value.
+
+  It replaces a `headers: x-opencode-session` entry, which is no longer needed.
+- **Usage windows.** Each key's 5-hour, weekly and monthly windows are read from
+  `https://opencode.ai/zen/go/v1/usage` after its requests, at most every five
+  minutes, and recorded as the key's quota (`X-Opencode-Go-*` signals), so
+  `soonest-reset` ranks keys by their weekly reset. When a window is exhausted
+  (Go's `429 GoUsageLimitError`, or a reading that says so), paid models on that
+  key cool down until the window resets and its requests move to the next key.
+  Go's free models stay usable on it. A key whose reading shows an exhausted
+  window sits out even if Extra Usage would let Go bill the request to the
+  workspace's balance.
+- **Pooling.** Each key is its own credential, so several Go subscriptions pool
+  like OAuth accounts do. Keys from the same workspace share one allowance, so
+  only keys from different workspaces add quota.
+
+To go back to the generic provider, rename the entry (keep `prefix`, so model
+names don't change) and give it a `models` list again.
+
+Why this shape: upstream has no provider plugin point that reaches routing, and
+a plugin executor would have to reimplement Chat Completions translation and
+streaming. A dedicated top-level provider type touches about a dozen upstream
+files (config schema, the v8 layout, the synthesizer, the watcher diff, model
+registration) and loses dashboard editing. Wrapping the OpenAI-compatible
+executor for one entry name keeps upstream edits to these lines:
+
+| File | Edit |
+| --- | --- |
+| `sdk/cliproxy/service_executors.go` | bind the Go executor for the entry; unbind it on removal |
+| `sdk/cliproxy/service_models.go` | add the catalog to the entry's models |
+| `sdk/cliproxy/service_lifecycle.go` | start the catalog refresh |
+| `sdk/cliproxy/auth/quota_signals.go` | record `X-Opencode-Go-*` signals for Go keys |
+
 ## Updating
 
 Tag the commit you deploy before you rebase, so deployments pinned to the old
@@ -129,7 +199,8 @@ commit can still fetch it:
 git tag v<upstream>-skid.<n> && git push origin v<upstream>-skid.<n>
 git fetch upstream
 git rebase upstream/main
-go test ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/... ./internal/setup/...
+go test ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/... ./internal/setup/... ./internal/opencodego/...
+go test -run OpenCodeGo ./internal/runtime/executor/
 git push --force-with-lease origin main
 ```
 

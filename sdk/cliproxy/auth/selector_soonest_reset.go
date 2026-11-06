@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -17,12 +18,12 @@ const codexWeeklyWindowMinutes = 10080
 // that still has days left.
 //
 // Credentials are ranked in three tiers:
-//  1. Claude/Codex OAuth credentials whose weekly reset is unknown, because they
-//     have not answered since startup or their last known window rolled over
-//     before their latest answer. A completed request teaches the selector the
-//     window.
+//  1. Claude/Codex OAuth credentials and OpenCode Go keys whose weekly reset is
+//     unknown, because they have not answered since startup or their last
+//     known window rolled over before their latest answer. A completed request
+//     teaches the selector the window.
 //  2. Credentials with a known future weekly reset, soonest first.
-//  3. Everything else: API keys, providers without quota headers, and
+//  3. Everything else: other API keys, providers without quota headers, and
 //     credentials that answered without reporting a weekly window.
 //
 // Ties keep the candidate order, which is sorted by ID, so concurrent requests
@@ -64,7 +65,8 @@ func (s *SoonestResetSelector) Pick(ctx context.Context, provider, model string,
 // Must be called with s.mu held.
 func (s *SoonestResetSelector) rankLocked(auth *Auth, now time.Time) (int, time.Time) {
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
-	if (provider != "claude" && provider != "codex") || auth.AuthKind() != AuthKindOAuth {
+	subscription := (provider == "claude" || provider == "codex") && auth.AuthKind() == AuthKindOAuth
+	if !subscription && !opencodego.IsProvider(provider) {
 		return 3, time.Time{}
 	}
 	// A response can omit the window headers, so remember the last weekly reset
@@ -91,6 +93,11 @@ func weeklyQuotaReset(provider string, quota QuotaState) (time.Time, bool) {
 	signals := quota.Signals
 	if len(signals) == 0 {
 		return time.Time{}, false
+	}
+	if opencodego.IsProvider(provider) {
+		// Go reports its windows through the usage endpoint; the executor
+		// records the reading with each response (opencodego.Usage.Signals).
+		return unixSignal(signals[opencodego.WeeklyResetSignal])
 	}
 	switch provider {
 	case "claude":

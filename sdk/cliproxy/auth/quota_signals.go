@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
 )
 
 const (
@@ -19,7 +21,7 @@ func ProviderSupportsQuotaObservation(provider string) bool {
 	case "claude", "codex", "devin":
 		return true
 	default:
-		return false
+		return opencodego.IsProvider(provider)
 	}
 }
 
@@ -168,6 +170,9 @@ func quotaSignalRetentionRank(name string) int {
 }
 
 func isQuotaSignalHeaderForProvider(provider, name string) bool {
+	if opencodego.IsProvider(provider) {
+		return opencodego.IsSignalHeader(strings.TrimSpace(name))
+	}
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "retry-after" {

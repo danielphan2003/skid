@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
@@ -155,7 +156,7 @@ func (s *Service) unregisterOpenAICompatExecutor(providerKey string) {
 	if !okExecutor || existing == nil {
 		return
 	}
-	if _, okOpenAICompat := existing.(*executor.OpenAICompatExecutor); okOpenAICompat {
+	if _, okOpenAICompat := existing.(*executor.OpenAICompatExecutor); okOpenAICompat || executor.IsOpenCodeGoExecutor(existing) {
 		s.coreManager.UnregisterExecutor(providerKey)
 		return
 	}
@@ -355,6 +356,10 @@ func (s *Service) registerOpenAICompatProviderExecutor(providerKey string, auth 
 	providerKey = strings.ToLower(strings.TrimSpace(providerKey))
 	if providerKey == "" {
 		providerKey = "openai-compatibility"
+	}
+	if opencodego.IsProvider(providerKey) {
+		s.registerOpenCodeGoExecutor(providerKey, cfg, forceReplace)
+		return
 	}
 	compatExecutor := executor.NewOpenAICompatExecutor(providerKey, cfg)
 	nextExecutor := s.wrapOpenAICompatIfPluginAuth(compatExecutor, auth, cfg)
