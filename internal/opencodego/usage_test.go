@@ -201,3 +201,25 @@ func TestTrackerRefreshIfStale(t *testing.T) {
 		t.Fatalf("fetched %d times, want 3", calls.Load())
 	}
 }
+
+// A read that started before the stored one, but finished after it, does not
+// replace it: the read after a 429 must not be undone by a slow background read.
+func TestTrackerKeepsNewestReading(t *testing.T) {
+	tracker := NewTracker()
+	limited, _ := ParseUsage([]byte(usageSample), usageNow.Add(time.Minute))
+	stale, _ := ParseUsage([]byte(`{"usage":{"weekly":{"status":"ok","percent":10,"resetsAt":"2026-11-09T00:00:00Z"}}}`), usageNow)
+	readings := map[string]Usage{"new": limited, "old": stale}
+	tracker.fetch = func(_ context.Context, _ *http.Client, url, _ string, _ time.Time) (Usage, error) {
+		return readings[url], nil
+	}
+	if _, errRefresh := tracker.Refresh(context.Background(), nil, "auth-1", "new", "k"); errRefresh != nil {
+		t.Fatal(errRefresh)
+	}
+	if _, errRefresh := tracker.Refresh(context.Background(), nil, "auth-1", "old", "k"); errRefresh != nil {
+		t.Fatal(errRefresh)
+	}
+	got, _ := tracker.Snapshot("auth-1")
+	if _, isLimited := got.LimitedUntil(usageNow); !isLimited || !got.FetchedAt.Equal(limited.FetchedAt) {
+		t.Fatalf("snapshot = %+v, want the newer, limited reading", got)
+	}
+}

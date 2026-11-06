@@ -3,6 +3,7 @@ package opencodego
 import (
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -38,6 +39,19 @@ func TestSessionIDForwardsClientValue(t *testing.T) {
 	headers := header("x-opencode-session", "ses_01JC3PARENT", "X-Claude-Code-Session-Id", claudeSession)
 	if got := SessionID(headers, []byte(firstTurn), nil, openAIFormat); got != "ses_01JC3PARENT" {
 		t.Fatalf("SessionID = %q, want the client's own value", got)
+	}
+}
+
+// Rung 1 keeps long opaque values intact and refuses ones that could not be
+// sent as a header.
+func TestSessionIDForwardsOpaqueClientValue(t *testing.T) {
+	long := "ses_" + strings.Repeat("x", 300)
+	if got := SessionID(header("x-opencode-session", long), nil, nil, openAIFormat); got != long {
+		t.Fatalf("a %d-byte client value was not forwarded as is", len(long))
+	}
+	headers := http.Header{"X-Opencode-Session": {"bad\x01value"}, "X-Claude-Code-Session-Id": {claudeSession}}
+	if got := SessionID(headers, nil, nil, openAIFormat); got != "5a0f6c1e-9b7d-4e2a-8c3f-1d2e3f4a5b6c" {
+		t.Fatalf("a control character was forwarded: %q", got)
 	}
 }
 

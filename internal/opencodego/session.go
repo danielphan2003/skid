@@ -3,6 +3,7 @@ package opencodego
 import (
 	"net/http"
 	"strings"
+	"unicode"
 
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
@@ -32,7 +33,7 @@ import (
 // conversation: X-Client-Request-Id (often one per request) and
 // metadata.user_id without a Claude Code session in it (one per user).
 func SessionID(headers http.Header, payload []byte, metadata map[string]any, format sdktranslator.Format) string {
-	if value := cliproxysession.NormalizeExplicitID(headers.Get(SessionHeader)); value != "" {
+	if value := headers.Get(SessionHeader); value != "" && !strings.ContainsFunc(value, unicode.IsControl) {
 		return value
 	}
 	if headers.Get("X-Client-Request-Id") != "" {

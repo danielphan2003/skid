@@ -222,7 +222,10 @@ func (t *Tracker) Refresh(ctx context.Context, client *http.Client, authID, url,
 	if errFetch != nil {
 		return Usage{}, errFetch
 	}
-	entry.usage, entry.known = usage, true
+	// A slow read that started before the stored one must not replace it.
+	if !entry.known || !usage.FetchedAt.Before(entry.usage.FetchedAt) {
+		entry.usage, entry.known = usage, true
+	}
 	return usage, nil
 }
 

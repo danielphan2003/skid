@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/httptransport"
@@ -35,6 +36,13 @@ func (t sessionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		out.Header.Del(SessionHeader)
 	}
 	return t.next.RoundTrip(out)
+}
+
+// IsUsageLimitRefusal reports whether an upstream error is Go's refusal for
+// an exhausted usage window, {"type":"error","error":{"type":"GoUsageLimitError",…}},
+// rather than another 429 such as a throttle.
+func IsUsageLimitRefusal(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "GoUsageLimitError")
 }
 
 // LimitError refuses a paid model on a credential whose usage window is

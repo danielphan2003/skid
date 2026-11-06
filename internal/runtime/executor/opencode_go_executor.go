@@ -140,16 +140,17 @@ func (e *OpenCodeGoExecutor) refuseIfLimited(ctx context.Context, auth *cliproxy
 	return opencodego.NewLimitError(until, now, nil)
 }
 
-// afterUpstream reports the credential's usage windows with the response. A
-// 429 from Go reads them at once, so a usage limit cools the credential down
-// until its window resets rather than for the default backoff.
+// afterUpstream reports the credential's usage windows with the response.
+// Go's usage-limit refusal reads them at once, so the credential cools down
+// until its window resets rather than for the default backoff. Other 429s
+// (throttling, budgets) keep the generic handling.
 func (e *OpenCodeGoExecutor) afterUpstream(ctx context.Context, auth *cliproxyauth.Auth, errExec error) error {
 	if auth == nil {
 		return errExec
 	}
 	baseURL, apiKey := openCodeGoBaseURL(auth), openCodeGoAPIKey(auth)
 	newClient := func() *http.Client { return helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0) }
-	if openCodeGoStatusCode(errExec) == http.StatusTooManyRequests && apiKey != "" {
+	if openCodeGoStatusCode(errExec) == http.StatusTooManyRequests && opencodego.IsUsageLimitRefusal(errExec) && apiKey != "" {
 		usage, errUsage := e.usage.Refresh(ctx, newClient(), auth.ID, opencodego.UsageURL(baseURL), apiKey)
 		if errUsage != nil {
 			log.WithField("auth_id", auth.ID).Debugf("opencode go: usage after 429: %v", errUsage)

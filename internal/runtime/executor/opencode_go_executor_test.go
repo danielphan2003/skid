@@ -33,6 +33,7 @@ type fakeGo struct {
 	models     []string
 	usageCalls int
 	completion int    // status the completion endpoint answers with
+	refusal    string // error type of a non-200 completion
 	usage      string // usage endpoint body
 }
 
@@ -42,7 +43,7 @@ func newFakeGo(t *testing.T) *fakeGo {
 	if errRead != nil {
 		t.Fatal(errRead)
 	}
-	fake := &fakeGo{t: t, completion: http.StatusOK}
+	fake := &fakeGo{t: t, completion: http.StatusOK, refusal: "GoUsageLimitError"}
 	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
@@ -72,7 +73,7 @@ func newFakeGo(t *testing.T) *fakeGo {
 			if fake.completion != http.StatusOK {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(fake.completion)
-				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}`))
+				_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":%q,"message":"limit exceeded"}}`, fake.refusal)
 				return
 			}
 			if request.Stream || r.Header.Get("Accept") == "text/event-stream" {
@@ -272,6 +273,31 @@ func TestOpenCodeGoExecutorUsageLimit429CoolsUntilReset(t *testing.T) {
 	_, errExec = executor.Execute(context.Background(), fake.auth("go-2"), goRequest("kimi-k3", goChat), goOptions(nil, false))
 	if errors.As(errExec, &limit) || openCodeGoStatusCode(errExec) != http.StatusTooManyRequests {
 		t.Fatalf("plain 429 became %v", errExec)
+	}
+}
+
+// Another 429, such as a free model's throttle, is not a usage limit even on a
+// key whose window is exhausted: it neither reads the windows nor cools the
+// model down until the reset.
+func TestOpenCodeGoExecutorThrottleIsNotUsageLimit(t *testing.T) {
+	fake := newFakeGo(t)
+	executor, tracker := fake.executor(t)
+	auth := fake.auth("go-1")
+	fake.set(func(f *fakeGo) { f.usage = usageJSON("ok", "rate-limited", time.Now().Add(50*time.Hour)) })
+	if _, errRefresh := tracker.Refresh(context.Background(), fake.server.Client(), auth.ID, opencodego.UsageURL(fake.baseURL()), "go-key"); errRefresh != nil {
+		t.Fatal(errRefresh)
+	}
+	fake.set(func(f *fakeGo) {
+		f.completion = http.StatusTooManyRequests
+		f.refusal = "FreeUsageLimitError"
+	})
+	_, errExec := executor.Execute(context.Background(), auth, goRequest("beam-free", strings.Replace(goChat, "kimi-k3", "beam-free", 1)), goOptions(nil, false))
+	var limit *opencodego.LimitError
+	if errors.As(errExec, &limit) || openCodeGoStatusCode(errExec) != http.StatusTooManyRequests {
+		t.Fatalf("throttle became %v", errExec)
+	}
+	if _, _, calls := fake.seen(); calls != 1 {
+		t.Fatalf("a throttle read the usage windows (%d reads, want the 1 setup read)", calls)
 	}
 }
 
