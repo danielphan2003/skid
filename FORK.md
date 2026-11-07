@@ -33,9 +33,8 @@ websockets for Codex.
       - keys: ["sk-skid-*-codex-*"]
         providers: ["openai"]
         models: ["gpt-*", "codex-*"]       # model ID globs
-        excluded-models: ["gpt-image-*"]
       - keys: ["*"]                        # everyone else: not the Claude subscription
-        excluded-providers: ["anthropic"]
+        excluded-providers: ["anthropic", "claude"]  # owner and provider
   ```
 
   A scoped key sees only in-scope models in every listing (OpenAI and
@@ -53,8 +52,9 @@ websockets for Codex.
   upstream's generic v8 API, `GET`/`PUT`/`PATCH`/`DELETE
   /v8/management/config/access/model-scopes`, and take effect on the config
   reload. Not covered: the Codex realtime, live, and alpha-search routes, which
-  call Codex credentials directly without naming a model, and the Home
-  control plane's listings. The dashboard does not show the rules.
+  call Codex credentials directly without naming a model, and Home mode, where
+  every request resolves to provider `home`: there scopes are not enforced, so
+  do not enable Home alongside them. The dashboard does not show the rules.
 
   Upstream code touched: one field in `SDKConfig`, one v8 path mapping in
   `config_v8.go`, the provider-resolution call sites in

@@ -144,7 +144,7 @@ access:
   #     providers: ["antigravity"]
   #     models: ["gemini-*"]
   #   - keys: ["*"]                    # every other key: anything but Anthropic's subscription
-  #     excluded-providers: ["anthropic"]
+  #     excluded-providers: ["anthropic", "claude"]
 
 # Optional credential concurrency and observation contracts.
 
