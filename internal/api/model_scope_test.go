@@ -274,31 +274,32 @@ func TestModelScopeGenerationEndpoints(t *testing.T) {
 	server, calls := newModelScopeServer(t)
 	endpoints := []struct {
 		name string
+		api  string // the API whose refusal the client should get
 		path func(model string) string
 		body func(model string) string
 	}{
-		{"chat completions", func(string) string { return "/v1/chat/completions" }, func(m string) string {
+		{"chat completions", "openai", func(string) string { return "/v1/chat/completions" }, func(m string) string {
 			return `{"model":"` + m + `","messages":[{"role":"user","content":"hi"}]}`
 		}},
-		{"responses", func(string) string { return "/v1/responses" }, func(m string) string {
+		{"responses", "openai", func(string) string { return "/v1/responses" }, func(m string) string {
 			return `{"model":"` + m + `","input":"hi"}`
 		}},
-		{"responses compact", func(string) string { return "/v1/responses/compact" }, func(m string) string {
+		{"responses compact", "openai", func(string) string { return "/v1/responses/compact" }, func(m string) string {
 			return `{"model":"` + m + `","input":"hi"}`
 		}},
-		{"codex direct responses", func(string) string { return "/backend-api/codex/responses" }, func(m string) string {
+		{"codex direct responses", "openai", func(string) string { return "/backend-api/codex/responses" }, func(m string) string {
 			return `{"model":"` + m + `","input":"hi"}`
 		}},
-		{"messages", func(string) string { return "/v1/messages" }, func(m string) string {
+		{"messages", "anthropic", func(string) string { return "/v1/messages" }, func(m string) string {
 			return `{"model":"` + m + `","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
 		}},
-		{"messages count tokens", func(string) string { return "/v1/messages/count_tokens" }, func(m string) string {
+		{"messages count tokens", "anthropic", func(string) string { return "/v1/messages/count_tokens" }, func(m string) string {
 			return `{"model":"` + m + `","messages":[{"role":"user","content":"hi"}]}`
 		}},
-		{"gemini generateContent", func(m string) string { return "/v1beta/models/" + m + ":generateContent" }, func(string) string {
+		{"gemini generateContent", "gemini", func(m string) string { return "/v1beta/models/" + m + ":generateContent" }, func(string) string {
 			return `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
 		}},
-		{"gemini countTokens", func(m string) string { return "/v1beta/models/" + m + ":countTokens" }, func(string) string {
+		{"gemini countTokens", "gemini", func(m string) string { return "/v1beta/models/" + m + ":countTokens" }, func(string) string {
 			return `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
 		}},
 	}
@@ -339,12 +340,10 @@ func TestModelScopeGenerationEndpoints(t *testing.T) {
 				for attempt := 0; attempt < 4; attempt++ {
 					rr := serveScoped(server, http.MethodPost, endpoint.path(tc.model), tc.key, endpoint.body(tc.model), nil)
 					if tc.wantProvider == "" {
-						if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "outside this API key's model scope") {
-							t.Fatalf("status=%d body=%s, want a 403 model scope refusal", rr.Code, rr.Body.String())
-						}
+						assertScopeRefusal(t, endpoint.api, tc.key, tc.model, rr)
 						continue
 					}
-					if rr.Code == http.StatusForbidden || rr.Code == http.StatusUnauthorized {
+					if rr.Code == http.StatusNotFound || rr.Code == http.StatusUnauthorized || strings.Contains(rr.Body.String(), "Model is unavailable") {
 						t.Fatalf("in-scope request refused: status=%d body=%s", rr.Code, rr.Body.String())
 					}
 				}
@@ -417,8 +416,9 @@ func TestModelScopeResponsesWebsocket(t *testing.T) {
 			}
 			got := calls.take()
 			if tc.wantProvider == "" {
-				if !strings.Contains(string(payload), "model_not_allowed") || len(got) != 0 {
-					t.Fatalf("payload=%s providers=%v, want a model_not_allowed error and no upstream call", payload, got)
+				if gjson.GetBytes(payload, "type").String() != "error" || gjson.GetBytes(payload, "status").Int() != http.StatusNotFound ||
+					gjson.GetBytes(payload, "error.code").String() != "model_not_found" || len(got) != 0 {
+					t.Fatalf("payload=%s providers=%v, want OpenAI's model_not_found error event and no upstream call", payload, got)
 				}
 				return
 			}
@@ -434,5 +434,33 @@ func TestModelScopeResponsesWebsocket(t *testing.T) {
 			status = resp.StatusCode
 		}
 		t.Fatalf("websocket without a key: err=%v status=%d, want 401", err, status)
+	}
+}
+
+// assertScopeRefusal checks that a refused request gets the refusal the called
+// API itself gives for a model the caller cannot use.
+func assertScopeRefusal(t *testing.T, api, key, model string, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	body := rr.Body.String()
+	var wantStatus int
+	var checks map[string]string
+	switch {
+	case api == "anthropic":
+		wantStatus, checks = http.StatusNotFound, map[string]string{"type": "error", "error.type": "not_found_error", "error.message": "model: " + model}
+	case api == "gemini":
+		wantStatus, checks = http.StatusNotFound, map[string]string{"error.status": "NOT_FOUND", "error.code": "404"}
+	case key == scopeOpenCodeKey:
+		wantStatus, checks = http.StatusBadRequest, map[string]string{"error.type": "server_error", "error.message": "Upstream request failed: Model is unavailable."}
+	default:
+		wantStatus, checks = http.StatusNotFound, map[string]string{"error.type": "invalid_request_error", "error.code": "model_not_found",
+			"error.message": "The model `" + model + "` does not exist or you do not have access to it."}
+	}
+	if rr.Code != wantStatus {
+		t.Fatalf("status=%d body=%s, want %d", rr.Code, body, wantStatus)
+	}
+	for path, want := range checks {
+		if got := gjson.Get(body, path).String(); got != want {
+			t.Fatalf("%s = %q, want %q; body=%s", path, got, want, body)
+		}
 	}
 }

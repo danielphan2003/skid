@@ -297,7 +297,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return nil, nil, errChan
 	}
 	if routeDecision.ExecutorPluginID != "" {
-		if errMsg := h.checkPluginExecutorScope(ctx, routeDecision.ExecutorPluginID, modelName); errMsg != nil {
+		if errMsg := h.checkPluginExecutorScope(ctx, entryProtocol, routeDecision.ExecutorPluginID, modelName); errMsg != nil {
 			errChan := make(chan *interfaces.ErrorMessage, 1)
 			errChan <- errMsg
 			close(errChan)
@@ -307,7 +307,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
 	if errMsg == nil {
-		providers, errMsg = h.scopeExecutionProviders(ctx, providers, normalizedModel)
+		providers, errMsg = h.scopeExecutionProviders(ctx, entryProtocol, providers, normalizedModel)
 	}
 	if errMsg != nil {
 		errChan := make(chan *interfaces.ErrorMessage, 1)

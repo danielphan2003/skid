@@ -42,8 +42,12 @@ websockets for Codex.
   Anthropic `/v1/models`, the Codex catalog, Gemini `/v1beta/models`, and the
   single-model lookups). Every generation path (Chat Completions, Responses and
   its websocket, compaction, Messages and token counting, Gemini, images,
-  videos, speech) narrows the request to the providers its scope allows, and
-  refuses it with HTTP 403 (`model_not_allowed`) when none remain. A model that
+  videos, speech) narrows the request to the providers its scope allows. When
+  none remain, it refuses the request the way the called API refuses a model
+  the caller cannot use, so each client shows its own native error: OpenAI's
+  404 `model_not_found` (a websocket error event on the Responses websocket),
+  Anthropic's 404 `not_found_error`, Google's 404 `NOT_FOUND`, and, for keys
+  scoped to `opencode-go`, OpenCode Go's 400 "Model is unavailable". A model that
   two providers serve, such as a Claude model on Claude OAuth and on
   Antigravity, reaches only the allowed provider. The rules are managed through
   upstream's generic v8 API, `GET`/`PUT`/`PATCH`/`DELETE
@@ -55,7 +59,8 @@ websockets for Codex.
   Upstream code touched: one field in `SDKConfig`, one v8 path mapping in
   `config_v8.go`, the provider-resolution call sites in
   `handlers_execution.go` and `handlers_stream.go`, the catalog writer in
-  `handlers_interceptors.go`, and Gemini's single-model lookup.
+  `handlers_interceptors.go`, Gemini's single-model lookup, and one condition
+  in the Responses websocket so a refusal reaches the client as an error event.
 
 Everything else is upstream configuration:
 

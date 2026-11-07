@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
@@ -71,7 +72,7 @@ func scopeAllowsModel(scope *internalconfig.APIKeyModelScope, model, listedOwned
 
 // scopeExecutionProviders keeps the providers the request's client key may use
 // for model and refuses the request when none remain.
-func (h *BaseAPIHandler) scopeExecutionProviders(ctx context.Context, providers []string, model string) ([]string, *interfaces.ErrorMessage) {
+func (h *BaseAPIHandler) scopeExecutionProviders(ctx context.Context, entryProtocol string, providers []string, model string) ([]string, *interfaces.ErrorMessage) {
 	scope := h.requestModelScope(ctx)
 	if scope == nil {
 		return providers, nil
@@ -84,28 +85,67 @@ func (h *BaseAPIHandler) scopeExecutionProviders(ctx context.Context, providers 
 		}
 	}
 	if len(allowed) == 0 {
-		return nil, modelScopeError(model)
+		return nil, modelScopeRefusal(scope, entryProtocol, model)
 	}
 	return allowed, nil
 }
 
 // checkPluginExecutorScope applies the request's scope to a plugin executor
 // route, treating the plugin ID as the provider.
-func (h *BaseAPIHandler) checkPluginExecutorScope(ctx context.Context, pluginID, model string) *interfaces.ErrorMessage {
+func (h *BaseAPIHandler) checkPluginExecutorScope(ctx context.Context, entryProtocol, pluginID, model string) *interfaces.ErrorMessage {
 	scope := h.requestModelScope(ctx)
 	if scope == nil || scope.Allows(pluginID, "", thinking.ParseSuffix(model).ModelName) {
 		return nil
 	}
-	return modelScopeError(model)
+	return modelScopeRefusal(scope, entryProtocol, model)
 }
 
-func modelScopeError(model string) *interfaces.ErrorMessage {
-	body := `{"error":{"message":"","type":"invalid_request_error","code":"model_not_allowed","param":"model"}}`
-	body, errSet := sjson.Set(body, "error.message", fmt.Sprintf("model %s is outside this API key's model scope", model))
-	if errSet != nil {
-		body = `{"error":{"message":"model is outside this API key's model scope","type":"invalid_request_error","code":"model_not_allowed","param":"model"}}`
+// scopeRefusalError carries a model scope refusal in the wire format of the
+// API the client called, so the client handles it as that API's own answer
+// for a model it cannot use.
+type scopeRefusalError struct{ body string }
+
+func (e *scopeRefusalError) Error() string { return e.body }
+
+// IsModelScopeRefusal reports whether msg refuses a model outside the client
+// key's scope. Such a refusal is the client's fault, never a credential's.
+func IsModelScopeRefusal(msg *interfaces.ErrorMessage) bool {
+	var refusal *scopeRefusalError
+	return msg != nil && errors.As(msg.Error, &refusal)
+}
+
+// modelScopeRefusal mirrors what each upstream answers for a model the caller
+// cannot use: Anthropic and Google a 404 in their own shapes, OpenAI a 404
+// model_not_found, and OpenCode Go, for keys scoped to it, its 400.
+func modelScopeRefusal(scope *internalconfig.APIKeyModelScope, entryProtocol, model string) *interfaces.ErrorMessage {
+	status, body := http.StatusNotFound, ""
+	switch entryProtocol {
+	case constant.Claude:
+		body, _ = sjson.Set(`{"type":"error","error":{"type":"not_found_error"}}`, "error.message", "model: "+model)
+	case constant.Gemini, constant.GeminiInteractions, constant.Interactions:
+		body, _ = sjson.Set(`{"error":{"code":404,"status":"NOT_FOUND"}}`, "error.message",
+			fmt.Sprintf("models/%s is not found for API version v1beta, or is not supported for generateContent. Call ListModels to see the list of available models and their supported methods.", model))
+	default:
+		if scopeTargetsOpenCodeGo(scope) {
+			status = http.StatusBadRequest
+			body = `{"error":{"type":"server_error","message":"Upstream request failed: Model is unavailable."}}`
+			break
+		}
+		body, _ = sjson.Set(`{"error":{"type":"invalid_request_error","param":null,"code":"model_not_found"}}`, "error.message",
+			fmt.Sprintf("The model `%s` does not exist or you do not have access to it.", model))
 	}
-	return &interfaces.ErrorMessage{StatusCode: http.StatusForbidden, Error: errors.New(body)}
+	return &interfaces.ErrorMessage{StatusCode: status, Error: &scopeRefusalError{body: body}}
+}
+
+// scopeTargetsOpenCodeGo reports whether the scope names OpenCode Go as one of
+// its providers, so its key belongs to an OpenCode Go client.
+func scopeTargetsOpenCodeGo(scope *internalconfig.APIKeyModelScope) bool {
+	for _, pattern := range scope.Providers {
+		if strings.EqualFold(strings.TrimSpace(pattern), "opencode-go") {
+			return true
+		}
+	}
+	return false
 }
 
 // ModelAllowedForRequest reports whether the client key behind c may use model.
