@@ -53,8 +53,9 @@ websockets for Codex.
   /v8/management/config/access/model-scopes`, and take effect on the config
   reload. Not covered: the Codex realtime, live, and alpha-search routes, which
   call Codex credentials directly without naming a model, and Home mode, where
-  every request resolves to provider `home`: there scopes are not enforced, so
-  do not enable Home alongside them. The dashboard does not show the rules.
+  every request resolves to provider `home`, which the registry does not know:
+  there a rule that lists `providers` refuses every model and a rule that only
+  excludes allows every model, so do not enable Home alongside scopes. The dashboard does not show the rules.
 
   Upstream code touched: one field in `SDKConfig`, one v8 path mapping in
   `config_v8.go`, the provider-resolution call sites in

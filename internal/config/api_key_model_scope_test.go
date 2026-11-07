@@ -10,7 +10,7 @@ import (
 func TestAPIKeyModelScopeAllows(t *testing.T) {
 	gpt := &APIKeyModelScope{Providers: []string{"openai"}, Models: []string{"gpt-*"}, ExcludedModels: []string{"*-image-*"}}
 	goOnly := &APIKeyModelScope{Providers: []string{"opencode-go"}, Models: []string{"opencode-go/*"}}
-	noAnthropic := &APIKeyModelScope{ExcludedProviders: []string{"anthropic"}}
+	noAnthropic := &APIKeyModelScope{ExcludedProviders: []string{"anthropic", "claude"}}
 	tests := []struct {
 		name                     string
 		scope                    *APIKeyModelScope
@@ -28,6 +28,7 @@ func TestAPIKeyModelScopeAllows(t *testing.T) {
 		{"go copy of a subscription model", goOnly, "claude", "anthropic", "claude-haiku-5-5", false},
 		{"excluded provider by owned_by", noAnthropic, "claude", "anthropic", "claude-opus-5-5", false},
 		{"excluded provider leaves others", noAnthropic, "antigravity", "antigravity", "claude-opus-4-6-thinking", true},
+		{"excluded provider by name when owner is unknown", noAnthropic, "claude", "", "claude-unregistered", false},
 		{"empty identity never matches a provider list", gpt, "", "", "gpt-6-luna", false},
 		{"keys-only scope allows all", &APIKeyModelScope{Keys: []string{"*"}}, "claude", "anthropic", "claude-opus-5-5", true},
 	}

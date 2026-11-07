@@ -98,7 +98,7 @@ func newModelScopeServer(t *testing.T) (*Server, *scopeCalls) {
 			{Keys: []string{"sk-skid-*-antigravity-*"}, Providers: []string{"antigravity"}, Models: []string{"gemini-*"}},
 			{Keys: []string{"sk-skid-*-agany-*"}, Providers: []string{"antigravity"}},
 			// Stands in for a catch-all "*" rule: anything but Anthropic's subscription.
-			{Keys: []string{"sk-skid-*-other-*"}, ExcludedProviders: []string{"anthropic"}},
+			{Keys: []string{"sk-skid-*-other-*"}, ExcludedProviders: []string{"anthropic", "claude"}},
 		},
 	}}
 	server := newTestServerWithConfig(t, cfg)
@@ -107,6 +107,8 @@ func newModelScopeServer(t *testing.T) (*Server, *scopeCalls) {
 		"claude": {
 			{ID: "claude-sonnet-5", Object: "model", OwnedBy: "anthropic", Type: "claude", DisplayName: "Claude Sonnet 5"},
 			{ID: "claude-opus-4-6-thinking", Object: "model", OwnedBy: "anthropic", Type: "claude"},
+			// A Claude-provider model whose owner skid does not know.
+			{ID: "claude-unowned", Object: "model", Type: "claude"},
 		},
 		"codex": {
 			{ID: "gpt-6-luna", Object: "model", OwnedBy: "openai", Type: "openai", DisplayName: "GPT 6 Luna"},
@@ -330,6 +332,9 @@ func TestModelScopeGenerationEndpoints(t *testing.T) {
 		{scopeOtherKey, "Claude-Sonnet-5", ""},
 		{scopeOtherKey, "claude-opus-4-6-thinking", "antigravity"},
 		{scopeOtherKey, "opencode-go/claude-haiku-5-5", "opencode-go"},
+		// The catch-all names provider claude too, so a model without an owner
+		// still cannot reach the Claude logins.
+		{scopeOtherKey, "claude-unowned", ""},
 	}
 	for _, endpoint := range endpoints {
 		for _, tc := range cases {
