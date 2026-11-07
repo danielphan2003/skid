@@ -1,8 +1,8 @@
 package handlers
 
-// Per-client-key model scopes (skid; see FORK.md). A scoped key sees only
-// in-scope models in every model listing and can route a request only to
-// providers its scope allows.
+// Per-client model scopes (skid; see FORK.md). A request's client key and
+// headers pick its scope; a scoped request sees only in-scope models in every
+// model listing and can route only to providers its scope allows.
 
 import (
 	"context"
@@ -24,14 +24,27 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// requestModelScope returns the model scope of the client key that
-// authenticated ctx, or nil when the key is unscoped.
+// requestModelScope returns the model scope of the request behind ctx, picked
+// by its client key and headers, or nil when the request is unscoped.
 func (h *BaseAPIHandler) requestModelScope(ctx context.Context) *internalconfig.APIKeyModelScope {
+	var header http.Header
+	if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil && ginCtx.Request != nil {
+		header = ginCtx.Request.Header
+	}
+	return h.modelScopeFor(coreusage.APIKeyFromContext(ctx), header)
+}
+
+// ginModelScope is requestModelScope for a handler holding the gin context.
+func (h *BaseAPIHandler) ginModelScope(c *gin.Context) *internalconfig.APIKeyModelScope {
+	return h.modelScopeFor(coreusage.APIKeyFromContext(c.Request.Context()), c.Request.Header)
+}
+
+func (h *BaseAPIHandler) modelScopeFor(key string, header http.Header) *internalconfig.APIKeyModelScope {
 	cfg := h.CurrentConfig()
 	if cfg == nil || len(cfg.APIKeyModelScopes) == 0 {
 		return nil
 	}
-	return cfg.ModelScopeForKey(coreusage.APIKeyFromContext(ctx))
+	return cfg.ModelScopeFor(key, header)
 }
 
 // scopeAllowsProvider reports whether model may be served by provider. owned_by
@@ -70,7 +83,7 @@ func scopeAllowsModel(scope *internalconfig.APIKeyModelScope, model, listedOwned
 	return false
 }
 
-// scopeExecutionProviders keeps the providers the request's client key may use
+// scopeExecutionProviders keeps the providers the request may use
 // for model and refuses the request when none remain.
 func (h *BaseAPIHandler) scopeExecutionProviders(ctx context.Context, entryProtocol string, providers []string, model string) ([]string, *interfaces.ErrorMessage) {
 	scope := h.requestModelScope(ctx)
@@ -138,7 +151,7 @@ func modelScopeRefusal(scope *internalconfig.APIKeyModelScope, entryProtocol, mo
 }
 
 // scopeTargetsOpenCodeGo reports whether the scope names OpenCode Go as one of
-// its providers, so its key belongs to an OpenCode Go client.
+// its providers, so its requests come from an OpenCode Go client.
 func scopeTargetsOpenCodeGo(scope *internalconfig.APIKeyModelScope) bool {
 	for _, pattern := range scope.Providers {
 		if strings.EqualFold(strings.TrimSpace(pattern), "opencode-go") {
@@ -148,12 +161,12 @@ func scopeTargetsOpenCodeGo(scope *internalconfig.APIKeyModelScope) bool {
 	return false
 }
 
-// ModelAllowedForRequest reports whether the client key behind c may use model.
+// ModelAllowedForRequest reports whether the request behind c may use model.
 func (h *BaseAPIHandler) ModelAllowedForRequest(c *gin.Context, model string) bool {
 	if c == nil || c.Request == nil {
 		return true
 	}
-	scope := h.requestModelScope(c.Request.Context())
+	scope := h.ginModelScope(c)
 	return scope == nil || scopeAllowsModel(scope, strings.TrimPrefix(model, "models/"), "")
 }
 
@@ -164,7 +177,7 @@ func (h *BaseAPIHandler) filterModelListForRequest(c *gin.Context, body []byte) 
 	if c == nil || c.Request == nil {
 		return body
 	}
-	scope := h.requestModelScope(c.Request.Context())
+	scope := h.ginModelScope(c)
 	if scope == nil {
 		return body
 	}

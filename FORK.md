@@ -18,26 +18,39 @@ websockets for Codex.
   that never report a weekly window come after those, in ID order. Exhausted
   credentials are skipped through upstream's normal cooldown.
 - `access.model-scopes` (`internal/config/api_key_model_scope.go`,
-  `sdk/api/handlers/model_scope.go`): limits what each client key can list and
+  `sdk/api/handlers/model_scope.go`): limits what each client can list and
   call, so each coding CLI sees only its own family of models and the Claude
-  subscription is reachable only from Claude Code. Each rule names client keys
-  by pattern, so a key minted as `sk-skid-<machine>-<cli>-<hex>` picks up its
-  scope from its name. The first rule that matches wins, and a key no rule
-  matches keeps full access:
+  subscription is reachable only from Claude Code. A rule picks requests by
+  client key (`keys`), by header (`headers`: the rule applies when any named
+  header has a value matching one of its patterns), or both; a rule with
+  neither applies to every request. The first rule that matches wins, and a
+  request no rule matches keeps full access. Header names and values, models
+  and providers match without case; keys match exactly. Every CLI already says
+  who it is, so one shared key works:
 
   ```yaml
   access:
     model-scopes:
-      - keys: ["sk-skid-*-claude-*"]
+      - headers: {user-agent: ["claude-cli/*", "claude-code/*"]}   # Claude Code
         providers: ["anthropic"]           # provider or owned_by
-      - keys: ["sk-skid-*-codex-*"]
+      - headers: {originator: ["*"], x-codex-window-id: ["*"]}     # Codex, also inside T3 Code
         providers: ["openai"]
         models: ["gpt-*", "codex-*"]       # model ID globs
-      - keys: ["*"]                        # everyone else: not the Claude subscription
-        excluded-providers: ["anthropic", "claude"]  # owner and provider
+      - headers: {user-agent: ["opencode/*"]}                      # OpenCode
+        providers: ["opencode-go"]
+      - headers: {user-agent: ["*agy_acp*"]}                       # Antigravity's ACP server
+        providers: ["antigravity"]
+        models: ["gemini-*"]
+      - excluded-providers: ["anthropic", "claude"]  # everyone else: not the Claude subscription
   ```
 
-  A scoped key sees only in-scope models in every listing (OpenAI and
+  Headers identify a client but do not authenticate it: anyone holding a key
+  can send Claude Code's user agent. The key still decides who gets in; the
+  headers keep each of the key holder's CLIs on its own models. Codex names
+  its originator and user agent after the app that embeds it (`T3 Code` in
+  T3), so match Codex on any `originator` or its `x-codex-window-id`.
+
+  A scoped request sees only in-scope models in every listing (OpenAI and
   Anthropic `/v1/models`, the Codex catalog, Gemini `/v1beta/models`, and the
   single-model lookups). Every generation path (Chat Completions, Responses and
   its websocket, compaction, Messages and token counting, Gemini, images,
@@ -45,8 +58,8 @@ websockets for Codex.
   none remain, it refuses the request the way the called API refuses a model
   the caller cannot use, so each client shows its own native error: OpenAI's
   404 `model_not_found` (a websocket error event on the Responses websocket),
-  Anthropic's 404 `not_found_error`, Google's 404 `NOT_FOUND`, and, for keys
-  scoped to `opencode-go`, OpenCode Go's 400 "Model is unavailable". A model that
+  Anthropic's 404 `not_found_error`, Google's 404 `NOT_FOUND`, and, for rules
+  that name `opencode-go`, OpenCode Go's 400 "Model is unavailable". A model that
   two providers serve, such as a Claude model on Claude OAuth and on
   Antigravity, reaches only the allowed provider. The rules are managed through
   upstream's generic v8 API, `GET`/`PUT`/`PATCH`/`DELETE

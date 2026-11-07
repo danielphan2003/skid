@@ -89,17 +89,22 @@ func (e *scopeRecordingExecutor) HttpRequest(context.Context, *auth.Auth, *http.
 // claude-opus-4-6-thinking is served by both Claude and Antigravity.
 func newModelScopeServer(t *testing.T) (*Server, *scopeCalls) {
 	t.Helper()
+	return newModelScopeServerWithRules(t, []proxyconfig.APIKeyModelScope{
+		{Keys: []string{"sk-skid-*-claude-*"}, Providers: []string{"anthropic"}},
+		{Keys: []string{"sk-skid-*-codex-*"}, Providers: []string{"openai"}, Models: []string{"gpt-*"}},
+		{Keys: []string{"sk-skid-*-opencode-*"}, Providers: []string{"opencode-go"}, Models: []string{"opencode-go/*"}},
+		{Keys: []string{"sk-skid-*-antigravity-*"}, Providers: []string{"antigravity"}, Models: []string{"gemini-*"}},
+		{Keys: []string{"sk-skid-*-agany-*"}, Providers: []string{"antigravity"}},
+		// Stands in for a catch-all "*" rule: anything but Anthropic's subscription.
+		{Keys: []string{"sk-skid-*-other-*"}, ExcludedProviders: []string{"anthropic", "claude"}},
+	})
+}
+
+func newModelScopeServerWithRules(t *testing.T, rules []proxyconfig.APIKeyModelScope) (*Server, *scopeCalls) {
+	t.Helper()
 	cfg := &proxyconfig.Config{SDKConfig: sdkconfig.SDKConfig{
-		APIKeys: []string{scopeUnscopedKey, scopeClaudeKey, scopeCodexKey, scopeOpenCodeKey, scopeAntigravityKey, scopeAnyAGKey, scopeOtherKey},
-		APIKeyModelScopes: []proxyconfig.APIKeyModelScope{
-			{Keys: []string{"sk-skid-*-claude-*"}, Providers: []string{"anthropic"}},
-			{Keys: []string{"sk-skid-*-codex-*"}, Providers: []string{"openai"}, Models: []string{"gpt-*"}},
-			{Keys: []string{"sk-skid-*-opencode-*"}, Providers: []string{"opencode-go"}, Models: []string{"opencode-go/*"}},
-			{Keys: []string{"sk-skid-*-antigravity-*"}, Providers: []string{"antigravity"}, Models: []string{"gemini-*"}},
-			{Keys: []string{"sk-skid-*-agany-*"}, Providers: []string{"antigravity"}},
-			// Stands in for a catch-all "*" rule: anything but Anthropic's subscription.
-			{Keys: []string{"sk-skid-*-other-*"}, ExcludedProviders: []string{"anthropic", "claude"}},
-		},
+		APIKeys:           []string{scopeUnscopedKey, scopeClaudeKey, scopeCodexKey, scopeOpenCodeKey, scopeAntigravityKey, scopeAnyAGKey, scopeOtherKey},
+		APIKeyModelScopes: rules,
 	}}
 	server := newTestServerWithConfig(t, cfg)
 	calls := &scopeCalls{}
@@ -272,39 +277,42 @@ func TestModelScopeListings(t *testing.T) {
 	})
 }
 
+// scopeEndpoints are the generation endpoints a scope must cover.
+var scopeEndpoints = []struct {
+	name string
+	api  string // the API whose refusal the client should get
+	path func(model string) string
+	body func(model string) string
+}{
+	{"chat completions", "openai", func(string) string { return "/v1/chat/completions" }, func(m string) string {
+		return `{"model":"` + m + `","messages":[{"role":"user","content":"hi"}]}`
+	}},
+	{"responses", "openai", func(string) string { return "/v1/responses" }, func(m string) string {
+		return `{"model":"` + m + `","input":"hi"}`
+	}},
+	{"responses compact", "openai", func(string) string { return "/v1/responses/compact" }, func(m string) string {
+		return `{"model":"` + m + `","input":"hi"}`
+	}},
+	{"codex direct responses", "openai", func(string) string { return "/backend-api/codex/responses" }, func(m string) string {
+		return `{"model":"` + m + `","input":"hi"}`
+	}},
+	{"messages", "anthropic", func(string) string { return "/v1/messages" }, func(m string) string {
+		return `{"model":"` + m + `","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+	}},
+	{"messages count tokens", "anthropic", func(string) string { return "/v1/messages/count_tokens" }, func(m string) string {
+		return `{"model":"` + m + `","messages":[{"role":"user","content":"hi"}]}`
+	}},
+	{"gemini generateContent", "gemini", func(m string) string { return "/v1beta/models/" + m + ":generateContent" }, func(string) string {
+		return `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+	}},
+	{"gemini countTokens", "gemini", func(m string) string { return "/v1beta/models/" + m + ":countTokens" }, func(string) string {
+		return `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+	}},
+}
+
 func TestModelScopeGenerationEndpoints(t *testing.T) {
 	server, calls := newModelScopeServer(t)
-	endpoints := []struct {
-		name string
-		api  string // the API whose refusal the client should get
-		path func(model string) string
-		body func(model string) string
-	}{
-		{"chat completions", "openai", func(string) string { return "/v1/chat/completions" }, func(m string) string {
-			return `{"model":"` + m + `","messages":[{"role":"user","content":"hi"}]}`
-		}},
-		{"responses", "openai", func(string) string { return "/v1/responses" }, func(m string) string {
-			return `{"model":"` + m + `","input":"hi"}`
-		}},
-		{"responses compact", "openai", func(string) string { return "/v1/responses/compact" }, func(m string) string {
-			return `{"model":"` + m + `","input":"hi"}`
-		}},
-		{"codex direct responses", "openai", func(string) string { return "/backend-api/codex/responses" }, func(m string) string {
-			return `{"model":"` + m + `","input":"hi"}`
-		}},
-		{"messages", "anthropic", func(string) string { return "/v1/messages" }, func(m string) string {
-			return `{"model":"` + m + `","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
-		}},
-		{"messages count tokens", "anthropic", func(string) string { return "/v1/messages/count_tokens" }, func(m string) string {
-			return `{"model":"` + m + `","messages":[{"role":"user","content":"hi"}]}`
-		}},
-		{"gemini generateContent", "gemini", func(m string) string { return "/v1beta/models/" + m + ":generateContent" }, func(string) string {
-			return `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
-		}},
-		{"gemini countTokens", "gemini", func(m string) string { return "/v1beta/models/" + m + ":countTokens" }, func(string) string {
-			return `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
-		}},
-	}
+	endpoints := scopeEndpoints
 	cases := []struct {
 		key, model   string
 		wantProvider string // empty means refused with 403
@@ -345,7 +353,7 @@ func TestModelScopeGenerationEndpoints(t *testing.T) {
 				for attempt := 0; attempt < 4; attempt++ {
 					rr := serveScoped(server, http.MethodPost, endpoint.path(tc.model), tc.key, endpoint.body(tc.model), nil)
 					if tc.wantProvider == "" {
-						assertScopeRefusal(t, endpoint.api, tc.key, tc.model, rr)
+						assertScopeRefusal(t, endpoint.api, tc.key == scopeOpenCodeKey, tc.model, rr)
 						continue
 					}
 					if rr.Code == http.StatusNotFound || rr.Code == http.StatusUnauthorized || strings.Contains(rr.Body.String(), "Model is unavailable") {
@@ -444,7 +452,7 @@ func TestModelScopeResponsesWebsocket(t *testing.T) {
 
 // assertScopeRefusal checks that a refused request gets the refusal the called
 // API itself gives for a model the caller cannot use.
-func assertScopeRefusal(t *testing.T, api, key, model string, rr *httptest.ResponseRecorder) {
+func assertScopeRefusal(t *testing.T, api string, openCodeGo bool, model string, rr *httptest.ResponseRecorder) {
 	t.Helper()
 	body := rr.Body.String()
 	var wantStatus int
@@ -454,7 +462,7 @@ func assertScopeRefusal(t *testing.T, api, key, model string, rr *httptest.Respo
 		wantStatus, checks = http.StatusNotFound, map[string]string{"type": "error", "error.type": "not_found_error", "error.message": "model: " + model}
 	case api == "gemini":
 		wantStatus, checks = http.StatusNotFound, map[string]string{"error.status": "NOT_FOUND", "error.code": "404"}
-	case key == scopeOpenCodeKey:
+	case openCodeGo:
 		wantStatus, checks = http.StatusBadRequest, map[string]string{"error.type": "server_error", "error.message": "Upstream request failed: Model is unavailable."}
 	default:
 		wantStatus, checks = http.StatusNotFound, map[string]string{"error.type": "invalid_request_error", "error.code": "model_not_found",

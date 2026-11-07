@@ -1,19 +1,27 @@
 package config
 
-import "strings"
+import (
+	"net/http"
+	"strings"
+)
 
-// APIKeyModelScope limits the models that a group of client API keys can list
+// APIKeyModelScope limits the models that a group of client requests can list
 // and call. It is configured under access.model-scopes (skid; see FORK.md).
+// A request belongs to the group when its client key matches Keys and one of
+// its headers matches Headers; an empty selector matches every request.
 //
-// Keys, Models and ExcludedModels take '*' wildcards that match any run of
+// Keys, Headers, Models and ExcludedModels take '*' wildcards that match any run of
 // characters, '/' included. Providers and ExcludedProviders match either the
 // upstream provider serving a model (claude, codex, antigravity, or an
 // openai-compatibility name) or the model's owned_by value (anthropic, openai,
-// ...), and take the same wildcards. Model and provider matching ignores case;
-// key matching does not.
+// ...), and take the same wildcards. Model, provider and header matching ignore
+// case; key matching does not.
 type APIKeyModelScope struct {
 	// Keys selects the client API keys this scope applies to.
-	Keys []string `yaml:"keys" json:"keys"`
+	Keys []string `yaml:"keys,omitempty" json:"keys,omitempty"`
+	// Headers selects requests by header: the scope applies when any named
+	// header has a value matching one of its patterns.
+	Headers map[string][]string `yaml:"headers,omitempty" json:"headers,omitempty"`
 	// Providers, when set, allows only models served by or owned by one of them.
 	Providers []string `yaml:"providers,omitempty" json:"providers,omitempty"`
 	// Models, when set, allows only model IDs matching one of the patterns.
@@ -24,20 +32,47 @@ type APIKeyModelScope struct {
 	ExcludedModels []string `yaml:"excluded-models,omitempty" json:"excluded-models,omitempty"`
 }
 
-// ModelScopeForKey returns the first scope whose Keys match key, or nil when
-// the key is unscoped and may use every model.
+// ModelScopeForKey returns the first scope that applies to a request made with
+// key, judged by the key alone, or nil when the key may use every model.
 func (c *SDKConfig) ModelScopeForKey(key string) *APIKeyModelScope {
-	if c == nil || key == "" {
+	return c.ModelScopeFor(key, nil)
+}
+
+// ModelScopeFor returns the first scope that applies to a request made with
+// key and header, or nil when the request may use every model.
+func (c *SDKConfig) ModelScopeFor(key string, header http.Header) *APIKeyModelScope {
+	if c == nil {
 		return nil
 	}
 	for i := range c.APIKeyModelScopes {
-		for _, pattern := range c.APIKeyModelScopes[i].Keys {
-			if pattern = strings.TrimSpace(pattern); pattern != "" && matchScopePattern(pattern, key) {
-				return &c.APIKeyModelScopes[i]
-			}
+		if c.APIKeyModelScopes[i].appliesTo(key, header) {
+			return &c.APIKeyModelScopes[i]
 		}
 	}
 	return nil
+}
+
+func (s *APIKeyModelScope) appliesTo(key string, header http.Header) bool {
+	if len(s.Keys) > 0 && (key == "" || !matchAnyScopePattern(s.Keys, false, key)) {
+		return false
+	}
+	if len(s.Headers) == 0 {
+		return true
+	}
+	for name, patterns := range s.Headers {
+		if matchAnyScopePattern(patterns, true, lowerAll(header.Values(name))...) {
+			return true
+		}
+	}
+	return false
+}
+
+func lowerAll(values []string) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = strings.ToLower(v)
+	}
+	return out
 }
 
 // Allows reports whether the scope permits model as served by provider, whose
