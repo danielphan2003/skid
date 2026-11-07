@@ -99,6 +99,9 @@ type SDKConfig struct {
 	// APIKeys is a list of keys for authenticating clients to this proxy server.
 	APIKeys []string `yaml:"api-keys" json:"api-keys"`
 
+	// APIKeyModelScopes limits the models matching client keys can list and call (skid).
+	APIKeyModelScopes []APIKeyModelScope `yaml:"api-key-model-scopes,omitempty" json:"api-key-model-scopes,omitempty"`
+
 	// PassthroughHeaders controls whether upstream response headers are forwarded to downstream clients.
 	// Default is false (disabled).
 	PassthroughHeaders bool `yaml:"passthrough-headers" json:"passthrough-headers"`
