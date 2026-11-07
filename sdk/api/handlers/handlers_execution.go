@@ -54,9 +54,15 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 		return nil, nil, errMsg
 	}
 	if routeDecision.ExecutorPluginID != "" {
+		if errMsg := h.checkPluginExecutorScope(ctx, entryProtocol, routeDecision.ExecutorPluginID, modelName); errMsg != nil {
+			return nil, nil, errMsg
+		}
 		return h.executeWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
+	if errMsg == nil {
+		providers, errMsg = h.scopeExecutionProviders(ctx, entryProtocol, providers, normalizedModel)
+	}
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}
@@ -130,9 +136,15 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	originalRequestedModel := modelName
 	routeDecision := h.applyModelRouter(ctx, handlerType, modelName, rawJSON, false, execOptions)
 	if routeDecision.ExecutorPluginID != "" {
+		if errMsg := h.checkPluginExecutorScope(ctx, handlerType, routeDecision.ExecutorPluginID, modelName); errMsg != nil {
+			return nil, nil, errMsg
+		}
 		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions)
+	if errMsg == nil {
+		providers, errMsg = h.scopeExecutionProviders(ctx, handlerType, providers, normalizedModel)
+	}
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}

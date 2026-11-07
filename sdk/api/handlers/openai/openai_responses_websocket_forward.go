@@ -315,7 +315,7 @@ func shouldExposeResponsesUpstreamError(errMsg *interfaces.ErrorMessage) bool {
 	if errMsg == nil {
 		return false
 	}
-	if coreauth.IsTerminalAuthError(errMsg.Error) {
+	if coreauth.IsTerminalAuthError(errMsg.Error) || handlers.IsModelScopeRefusal(errMsg) {
 		return true
 	}
 	return clienterror.IsRequestFault(responsesWebsocketErrorStatus(errMsg), errMsg.Error)

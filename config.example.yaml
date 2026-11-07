@@ -122,6 +122,30 @@ access:
     - "your-api-key-2"
     - "your-api-key-3"
 
+  # Optional per-key model scopes (skid). The first rule whose `keys` pattern matches a client
+  # key decides what that key can list in every model listing and call on every generation
+  # endpoint; a key no rule matches sees and uses every model. `*` matches any characters.
+  # `providers` / `excluded-providers` match a model's upstream provider (claude, codex,
+  # antigravity, an openai-compatibility name) or its owned_by (anthropic, openai, ...).
+  # `models` / `excluded-models` match model IDs. An out-of-scope request gets the called API's own
+  # answer for a model it cannot use: OpenAI 404 model_not_found, Anthropic 404 not_found_error,
+  # Google 404 NOT_FOUND, or OpenCode Go's 400 for keys scoped to opencode-go.
+  # Manage over /v8/management/config/access/model-scopes (GET, PUT, PATCH, DELETE).
+  # model-scopes:
+  #   - keys: ["sk-skid-*-claude-*"]
+  #     providers: ["anthropic"]
+  #   - keys: ["sk-skid-*-codex-*"]
+  #     providers: ["openai"]
+  #     models: ["gpt-*", "codex-*"]
+  #   - keys: ["sk-skid-*-opencode-*"]
+  #     providers: ["opencode-go"]
+  #     models: ["opencode-go/*"]
+  #   - keys: ["sk-skid-*-antigravity-*"]
+  #     providers: ["antigravity"]
+  #     models: ["gemini-*"]
+  #   - keys: ["*"]                    # every other key: anything but Anthropic's subscription
+  #     excluded-providers: ["anthropic", "claude"]
+
 # Optional credential concurrency and observation contracts.
 
 # credentials:
