@@ -122,29 +122,31 @@ access:
     - "your-api-key-2"
     - "your-api-key-3"
 
-  # Optional per-key model scopes (skid). The first rule whose `keys` pattern matches a client
-  # key decides what that key can list in every model listing and call on every generation
-  # endpoint; a key no rule matches sees and uses every model. `*` matches any characters.
-  # `providers` / `excluded-providers` match a model's upstream provider (claude, codex,
-  # antigravity, an openai-compatibility name) or its owned_by (anthropic, openai, ...).
-  # `models` / `excluded-models` match model IDs. An out-of-scope request gets the called API's own
-  # answer for a model it cannot use: OpenAI 404 model_not_found, Anthropic 404 not_found_error,
-  # Google 404 NOT_FOUND, or OpenCode Go's 400 for keys scoped to opencode-go.
+  # Optional per-client model scopes (skid). A rule picks requests by client key (`keys`), by
+  # header (`headers`: any named header with a value matching one of its patterns), or both (then
+  # the key and a header must both match); a rule with neither applies to every request. The first matching rule decides what the request
+  # can list in every model listing and call on every generation endpoint; a request no rule
+  # matches sees and uses every model. `*` matches any characters. Headers identify a client but
+  # do not authenticate it. `providers` / `excluded-providers` match a model's upstream provider
+  # (claude, codex, antigravity, an openai-compatibility name) or its owned_by (anthropic,
+  # openai, ...). `models` / `excluded-models` match model IDs. An out-of-scope request gets the
+  # called API's own answer for a model it cannot use: OpenAI 404 model_not_found, Anthropic 404
+  # not_found_error, Google 404 NOT_FOUND, or OpenCode Go's 400 for rules naming opencode-go.
   # Manage over /v8/management/config/access/model-scopes (GET, PUT, PATCH, DELETE).
   # model-scopes:
-  #   - keys: ["sk-skid-*-claude-*"]
+  #   - keys: ["sk-guest-*"]          # by key; first so a guest sending Claude Code's
+  #     excluded-providers: ["anthropic", "claude"]   # user agent still matches here
+  #   - headers: {user-agent: ["claude-cli/*", "claude-code/*"]}   # Claude Code
   #     providers: ["anthropic"]
-  #   - keys: ["sk-skid-*-codex-*"]
-  #     providers: ["openai"]
-  #     models: ["gpt-*", "codex-*"]
-  #   - keys: ["sk-skid-*-opencode-*"]
+  #   - headers: {user-agent: ["opencode/*"]}                      # OpenCode
   #     providers: ["opencode-go"]
   #     models: ["opencode-go/*"]
-  #   - keys: ["sk-skid-*-antigravity-*"]
+  #   - headers: {user-agent: ["*agy_acp*"]}                       # Antigravity's ACP server
   #     providers: ["antigravity"]
   #     models: ["gemini-*"]
-  #   - keys: ["*"]                    # every other key: anything but Anthropic's subscription
-  #     excluded-providers: ["anthropic", "claude"]
+  #   - headers: {originator: ["*"], x-codex-window-id: ["*"]}     # Codex (after the user-agent rules)
+  #     providers: ["openai"]
+  #   - excluded-providers: ["anthropic", "claude"]                # everyone else
 
 # Optional credential concurrency and observation contracts.
 

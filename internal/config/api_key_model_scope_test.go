@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -72,9 +73,44 @@ func TestModelScopeForKeyFirstMatchWins(t *testing.T) {
 	}
 }
 
+func TestModelScopeForHeaders(t *testing.T) {
+	cfg := &SDKConfig{APIKeyModelScopes: []APIKeyModelScope{
+		{Headers: map[string][]string{" User-Agent ": {"claude-cli/*", "claude-code/*"}}, Providers: []string{"anthropic"}},
+		{Headers: map[string][]string{"originator": {"*"}, "x-codex-window-id": {"*"}}, Providers: []string{"openai"}},
+		{Keys: []string{"sk-friend-*"}, Headers: map[string][]string{"user-agent": {"opencode/*"}}, Providers: []string{"opencode-go"}},
+		{ExcludedProviders: []string{"anthropic", "claude"}},
+	}}
+	tests := []struct {
+		name   string
+		key    string
+		header http.Header
+		want   int
+	}{
+		{"claude code request", "k", http.Header{"User-Agent": {"claude-cli/2.1.318 (external, sdk-cli)"}}, 0},
+		{"claude code model list", "k", http.Header{"User-Agent": {"claude-code/2.1.318"}}, 0},
+		{"header values ignore case", "k", http.Header{"User-Agent": {"Claude-CLI/2.1.318"}}, 0},
+		{"one of several values matches", "k", http.Header{"User-Agent": {"curl/8", "claude-code/2.1.318"}}, 0},
+		{"codex by originator", "k", http.Header{"Originator": {"T3 Code"}}, 1},
+		{"codex by window id", "k", http.Header{"X-Codex-Window-Id": {"w"}}, 1},
+		{"empty header value never matches", "k", http.Header{"Originator": {""}}, 3},
+		{"keys and headers both must match", "sk-friend-1", http.Header{"User-Agent": {"opencode/latest/2.2.5/cli"}}, 2},
+		{"header without its key", "k", http.Header{"User-Agent": {"opencode/latest/2.2.5/cli"}}, 3},
+		{"no headers falls to the catch-all", "k", nil, 3},
+		{"catch-all without a key", "", http.Header{"User-Agent": {"curl/8.17.0"}}, 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cfg.ModelScopeFor(tc.key, tc.header); got != &cfg.APIKeyModelScopes[tc.want] {
+				t.Fatalf("ModelScopeFor(%q, %v) = %+v, want rule %d", tc.key, tc.header, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestModelScopesLoadFromBothLayouts(t *testing.T) {
 	want := []APIKeyModelScope{{
 		Keys:              []string{"sk-skid-*-opencode-*"},
+		Headers:           map[string][]string{"user-agent": {"opencode/*"}},
 		Providers:         []string{"opencode-go"},
 		Models:            []string{"opencode-go/*"},
 		ExcludedProviders: []string{"anthropic"},
@@ -85,6 +121,7 @@ access:
   api-keys: [sk-skid-bridge-opencode-01]
   model-scopes:
     - keys: ["sk-skid-*-opencode-*"]
+      headers: {user-agent: ["opencode/*"]}
       providers: [opencode-go]
       models: ["opencode-go/*"]
       excluded-providers: [anthropic]
@@ -93,6 +130,7 @@ access:
 	legacy := `api-keys: [sk-skid-bridge-opencode-01]
 api-key-model-scopes:
   - keys: ["sk-skid-*-opencode-*"]
+    headers: {user-agent: ["opencode/*"]}
     providers: [opencode-go]
     models: ["opencode-go/*"]
     excluded-providers: [anthropic]
