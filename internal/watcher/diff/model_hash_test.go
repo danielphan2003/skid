@@ -37,6 +37,18 @@ func TestComputeOpenAICompatModelsHash_IncludesImageFlag(t *testing.T) {
 	}
 }
 
+// skid: a limit change must re-register the models, or the model list keeps
+// advertising the old limit until a restart.
+func TestComputeOpenAICompatModelsHashIncludesLimits(t *testing.T) {
+	base := ComputeOpenAICompatModelsHash([]config.OpenAICompatibilityModel{{Name: "model"}})
+	if base == ComputeOpenAICompatModelsHash([]config.OpenAICompatibilityModel{{Name: "model", MaxCompletionTokens: 131072}}) {
+		t.Fatal("max-completion-tokens did not change model hash")
+	}
+	if base == ComputeOpenAICompatModelsHash([]config.OpenAICompatibilityModel{{Name: "model", MaxContextLength: 1048576}}) {
+		t.Fatal("max-context-length did not change model hash")
+	}
+}
+
 func TestComputeOpenAICompatModelsHashIncludesModalities(t *testing.T) {
 	base := []config.OpenAICompatibilityModel{{Name: "model", InputModalities: []string{"text"}, OutputModalities: []string{"text"}}}
 	inputChanged := []config.OpenAICompatibilityModel{{Name: "model", InputModalities: []string{"text", "image"}, OutputModalities: []string{"text"}}}

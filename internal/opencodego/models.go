@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 )
 
 // CatalogMaxAge is how long a fetched model list is used before it is fetched again.
@@ -29,6 +30,11 @@ type catalogModel struct {
 		Input  []string `json:"input"`
 		Output []string `json:"output"`
 	} `json:"modalities"`
+	Capabilities struct {
+		Reasoning struct {
+			Effort []string `json:"effort"`
+		} `json:"reasoning"`
+	} `json:"capabilities"`
 	Limit struct {
 		Context int `json:"context"`
 		Output  int `json:"output"`
@@ -75,6 +81,12 @@ func ParseModels(body []byte) ([]Model, error) {
 		input := Modalities(entry.Modalities.Input)
 		output := Modalities(entry.Modalities.Output)
 		inputPrice, outputPrice := entry.Cost.Text.Input.Price, entry.Cost.Text.Output.Price
+		// Go's efforts become the model's levels, so the proxy accepts and lists
+		// exactly those. Without them the proxy's generic default applies.
+		var thinking *registry.ThinkingSupport
+		if len(entry.Capabilities.Reasoning.Effort) > 0 {
+			thinking = &registry.ThinkingSupport{Levels: slices.Clone(entry.Capabilities.Reasoning.Effort)}
+		}
 		models = append(models, Model{
 			OpenAICompatibilityModel: config.OpenAICompatibilityModel{
 				Name:                id,
@@ -83,6 +95,7 @@ func ParseModels(body []byte) ([]Model, error) {
 				MaxCompletionTokens: max(entry.Limit.Output, 0),
 				InputModalities:     input,
 				OutputModalities:    output,
+				Thinking:            thinking,
 			},
 			Free: inputPrice != nil && outputPrice != nil && *inputPrice == 0 && *outputPrice == 0,
 		})

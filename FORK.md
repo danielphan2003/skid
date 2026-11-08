@@ -121,9 +121,11 @@ websockets for Codex.
   does not know itself, such as OpenCode through opencode-cliproxy, gets
   their names, limits and efforts from skid. `openai-compatibility` models take
   `max-completion-tokens` for the output limit, and OpenCode Go's models take
-  theirs from Go's catalog. Upstream code touched: one call in
-  `openai_handlers.go`, one field in `OpenAICompatibilityModel`, and four lines
-  in `buildConfiguredModelInfo`.
+  theirs, and their reasoning efforts, from Go's catalog. Upstream code
+  touched: one call and one comment in `openai_handlers.go`, one field and its
+  getter in `OpenAICompatibilityModel`, one interface and four lines in
+  `buildConfiguredModelInfo` (`service_models.go`), and the two limits in
+  `ComputeOpenAICompatModelsHash` (`internal/modelconfig/model_hash.go`).
 
 Everything else is upstream configuration:
 
