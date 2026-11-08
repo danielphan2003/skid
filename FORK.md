@@ -35,12 +35,12 @@ websockets for Codex.
         providers: ["anthropic"]           # provider or owned_by
       - headers: {user-agent: ["opencode/*"]}                      # OpenCode
         providers: ["opencode-go"]
+        models: ["opencode-go/*"]          # model ID globs
       - headers: {user-agent: ["*agy_acp*"]}                       # Antigravity's ACP server
         providers: ["antigravity"]
-        models: ["gemini-*"]               # model ID globs
+        models: ["gemini-*"]
       - headers: {originator: ["*"], x-codex-window-id: ["*"]}     # Codex, also inside T3 Code
         providers: ["openai"]
-        models: ["gpt-*", "codex-*"]
       - excluded-providers: ["anthropic", "claude"]  # everyone else: not the Claude subscription
   ```
 

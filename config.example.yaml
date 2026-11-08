@@ -134,6 +134,8 @@ access:
   # not_found_error, Google 404 NOT_FOUND, or OpenCode Go's 400 for rules naming opencode-go.
   # Manage over /v8/management/config/access/model-scopes (GET, PUT, PATCH, DELETE).
   # model-scopes:
+  #   - keys: ["sk-guest-*"]          # by key; first so a guest sending Claude Code's
+  #     excluded-providers: ["anthropic", "claude"]   # user agent still matches here
   #   - headers: {user-agent: ["claude-cli/*", "claude-code/*"]}   # Claude Code
   #     providers: ["anthropic"]
   #   - headers: {user-agent: ["opencode/*"]}                      # OpenCode
@@ -144,9 +146,6 @@ access:
   #     models: ["gemini-*"]
   #   - headers: {originator: ["*"], x-codex-window-id: ["*"]}     # Codex (after the user-agent rules)
   #     providers: ["openai"]
-  #     models: ["gpt-*", "codex-*"]
-  #   - keys: ["sk-guest-*"]                                       # by key instead
-  #     excluded-providers: ["anthropic", "claude"]
   #   - excluded-providers: ["anthropic", "claude"]                # everyone else
 
 # Optional credential concurrency and observation contracts.

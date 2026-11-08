@@ -13,7 +13,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Headers captured from the real CLIs on 2026-11-07, sent with one shared key.
+// Headers captured from the real CLIs on 2026-11-07 (Codex's model list on
+// 2026-11-08), sent with one shared key.
 var scopeClients = map[string]map[string]string{
 	// Claude Code 2.1.318: requests, and its model list.
 	"claude code":      {"User-Agent": "claude-cli/2.1.318 (external, sdk-cli)", "X-App": "cli", "Anthropic-Version": "2023-06-01"},
@@ -57,6 +58,8 @@ func TestModelScopeByClientHeaders(t *testing.T) {
 		{"codex exec", "claude-sonnet-5", ""},
 		{"codex in t3", "gpt-6-luna", "codex"},
 		{"codex in t3", "claude-sonnet-5", ""},
+		// The catch-all would allow this; only the Codex rule refuses it.
+		{"codex in t3", "gemini-3-flash", ""},
 		{"opencode", "opencode-go/glm-5.2", "opencode-go"},
 		{"opencode", "claude-sonnet-5", ""},
 		{"opencode", "gpt-6-luna", ""},
@@ -142,7 +145,7 @@ func TestModelScopeByClientHeaders(t *testing.T) {
 		httpServer := httptest.NewServer(server.engine)
 		defer httpServer.Close()
 		wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/v1/responses"
-		for model, wantProvider := range map[string]string{"gpt-6-luna": "codex", "claude-sonnet-5": ""} {
+		for model, wantProvider := range map[string]string{"gpt-6-luna": "codex", "claude-sonnet-5": "", "gemini-3-flash": ""} {
 			calls.take()
 			header := http.Header{"Authorization": []string{"Bearer " + scopeUnscopedKey}}
 			// Codex's websocket handshake may carry only its originator.
