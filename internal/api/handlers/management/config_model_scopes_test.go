@@ -36,7 +36,7 @@ func TestConfigV8ManagesAPIKeyModelScopes(t *testing.T) {
 	router.Handle(http.MethodDelete, "/v8/management/config/*path", h.ConfigV8)
 	const route = "/v8/management/config/access/model-scopes"
 
-	body := `[{"keys":["sk-skid-*-codex-*"],"providers":["openai"],"models":["gpt-*"]},{"keys":["sk-skid-*"],"excluded-providers":["anthropic"]}]`
+	body := `[{"headers":{"user-agent":["claude-cli/*"]},"providers":["anthropic"]},{"keys":["sk-skid-*-codex-*"],"providers":["openai"],"models":["gpt-*"]},{"excluded-providers":["anthropic"]}]`
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodPut, route, strings.NewReader(body)))
 	if response.Code != http.StatusOK {
@@ -49,6 +49,10 @@ func TestConfigV8ManagesAPIKeyModelScopes(t *testing.T) {
 		}
 		if scope := next.ModelScopeForKey("sk-skid-bridge-pi-01"); scope == nil || len(scope.ExcludedProviders) != 1 {
 			t.Fatalf("reloaded catch-all scope = %+v", scope)
+		}
+		claudeCode := http.Header{"User-Agent": {"claude-cli/2.1.318 (external, sdk-cli)"}}
+		if scope := next.ModelScopeFor("sk-skid-bridge-pi-01", claudeCode); scope == nil || len(scope.Providers) != 1 || scope.Providers[0] != "anthropic" {
+			t.Fatalf("reloaded header scope for Claude Code = %+v", scope)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("missing config reload")
