@@ -1,8 +1,8 @@
 # skid
 
 A thin fork of [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
-It adds one routing strategy and per-client-key model scopes, and nothing else,
-so it rebases onto upstream cleanly.
+It adds one routing strategy, per-client model scopes and a client setup
+script, and nothing else, so it rebases onto upstream cleanly.
 It follows the multi-account setup Theo describes in
 ["If you have a Claude sub, watch this"](https://www.youtube.com/watch?v=D8PikZ1KhUo):
 spend the quota that resets soonest, keep sessions on one account, and use
@@ -77,6 +77,36 @@ websockets for Codex.
   `handlers_execution.go` and `handlers_stream.go`, the catalog writer in
   `handlers_interceptors.go`, Gemini's single-model lookup, and one condition
   in the Responses websocket so a refusal reaches the client as an error event.
+- Client setup scripts (`internal/setup/`): `GET /setup` (bash) and
+  `GET /setup.ps1` (PowerShell), served without a key. Run once per machine
+  (`curl -fsSL <url>/setup | bash`, or `irm <url>/setup.ps1 | iex`). A script:
+  - stops before changing anything if `claude`, `codex` or `opencode` is
+    missing (the bash one also needs `curl` and `python3`), and reports all
+    of them;
+  - takes the client key from `SKID_API_KEY`, the key file, or a prompt,
+    saves it to `~/.config/skid/key` for the current user only, and never
+    prints it;
+  - configures the first URL in `SKID_SETUP_URLS` (comma-separated, in order
+    of preference) that accepts the key, or the URL it was fetched from when
+    that is unset. Daniel's machines are all on the tailnet, so his skid lists
+    the tailnet URL first and the public one only for a machine off the
+    tailnet: the tailnet path is shorter and skips Cloudflare (Daniel,
+    2026-11-08);
+  - points Claude Code (`settings.json`: `ANTHROPIC_BASE_URL` and an
+    `apiKeyHelper`), Codex (`config.toml`: provider `skid` on the Responses
+    API, the default) and OpenCode at skid. OpenCode gets
+    [opencode-cliproxy](https://github.com/danielphan2003/opencode-cliproxy),
+    vendored unchanged as `internal/setup/opencode-cliproxy.ts` (commit and
+    sha256 pinned in `setup.go` and checked by a test), installed as
+    `plugins/skid` with provider id `skid`, so OpenCode lists skid's models
+    itself;
+  - replaces the providers earlier setups pointed at skid (`cliproxy`,
+    `citadel*`), keeps everything else, keeps a `.bak-skid` copy of each file
+    from before its first run, and changes nothing on a rerun.
+
+  With header-picked model scopes, each CLI then sees only its own models.
+  The scripts hold no secret. Upstream code touched: one line in
+  `server_routes.go`.
 
 Everything else is upstream configuration:
 
@@ -99,7 +129,7 @@ commit can still fetch it:
 git tag v<upstream>-skid.<n> && git push origin v<upstream>-skid.<n>
 git fetch upstream
 git rebase upstream/main
-go test ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/...
+go test ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/... ./internal/setup/...
 git push --force-with-lease origin main
 ```
 
