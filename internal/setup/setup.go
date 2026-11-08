@@ -26,8 +26,8 @@ const URLsEnv = "SKID_SETUP_URLS"
 // The plugin is danielphan2003/opencode-cliproxy's src/cliproxy.ts, vendored
 // unchanged so the scripts never fetch code from elsewhere.
 const (
-	PluginCommit = "45892be18805ed93498c965530d3ab92b4fb3771"
-	PluginSHA256 = "ae0f9dad6d4301b5277e1ce6e6ab7384a4da4e19579e68881da21a5658ee877b"
+	PluginCommit = "c3b42c9dc58e4de8515071dc994da40198d4f9e2"
+	PluginSHA256 = "1dab673f818a8568ba4000a6650ac867d791b147595971e1dff6d6d3b81b565f"
 )
 
 //go:embed opencode-cliproxy.ts
