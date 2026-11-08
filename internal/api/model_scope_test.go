@@ -308,6 +308,19 @@ var scopeEndpoints = []struct {
 	{"gemini countTokens", "gemini", func(m string) string { return "/v1beta/models/" + m + ":countTokens" }, func(string) string {
 		return `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
 	}},
+	// Every CLI streams.
+	{"chat completions stream", "openai", func(string) string { return "/v1/chat/completions" }, func(m string) string {
+		return `{"model":"` + m + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	}},
+	{"responses stream", "openai", func(string) string { return "/v1/responses" }, func(m string) string {
+		return `{"model":"` + m + `","stream":true,"input":"hi"}`
+	}},
+	{"messages stream", "anthropic", func(string) string { return "/v1/messages" }, func(m string) string {
+		return `{"model":"` + m + `","stream":true,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+	}},
+	{"gemini streamGenerateContent", "gemini", func(m string) string { return "/v1beta/models/" + m + ":streamGenerateContent?alt=sse" }, func(string) string {
+		return `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+	}},
 }
 
 func TestModelScopeGenerationEndpoints(t *testing.T) {

@@ -60,7 +60,7 @@ func (s *APIKeyModelScope) appliesTo(key string, header http.Header) bool {
 		return true
 	}
 	for name, patterns := range s.Headers {
-		if matchAnyScopePattern(patterns, true, lowerAll(header.Values(name))...) {
+		if matchAnyScopePattern(patterns, true, lowerAll(header.Values(strings.TrimSpace(name)))...) {
 			return true
 		}
 	}

@@ -75,7 +75,7 @@ func TestModelScopeForKeyFirstMatchWins(t *testing.T) {
 
 func TestModelScopeForHeaders(t *testing.T) {
 	cfg := &SDKConfig{APIKeyModelScopes: []APIKeyModelScope{
-		{Headers: map[string][]string{"user-agent": {"claude-cli/*", "claude-code/*"}}, Providers: []string{"anthropic"}},
+		{Headers: map[string][]string{" User-Agent ": {"claude-cli/*", "claude-code/*"}}, Providers: []string{"anthropic"}},
 		{Headers: map[string][]string{"originator": {"*"}, "x-codex-window-id": {"*"}}, Providers: []string{"openai"}},
 		{Keys: []string{"sk-friend-*"}, Headers: map[string][]string{"user-agent": {"opencode/*"}}, Providers: []string{"opencode-go"}},
 		{ExcludedProviders: []string{"anthropic", "claude"}},
@@ -89,6 +89,7 @@ func TestModelScopeForHeaders(t *testing.T) {
 		{"claude code request", "k", http.Header{"User-Agent": {"claude-cli/2.1.318 (external, sdk-cli)"}}, 0},
 		{"claude code model list", "k", http.Header{"User-Agent": {"claude-code/2.1.318"}}, 0},
 		{"header values ignore case", "k", http.Header{"User-Agent": {"Claude-CLI/2.1.318"}}, 0},
+		{"one of several values matches", "k", http.Header{"User-Agent": {"curl/8", "claude-code/2.1.318"}}, 0},
 		{"codex by originator", "k", http.Header{"Originator": {"T3 Code"}}, 1},
 		{"codex by window id", "k", http.Header{"X-Codex-Window-Id": {"w"}}, 1},
 		{"empty header value never matches", "k", http.Header{"Originator": {""}}, 3},

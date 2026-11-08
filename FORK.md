@@ -22,8 +22,8 @@ websockets for Codex.
   call, so each coding CLI sees only its own family of models and the Claude
   subscription is reachable only from Claude Code. A rule picks requests by
   client key (`keys`), by header (`headers`: the rule applies when any named
-  header has a value matching one of its patterns), or both; a rule with
-  neither applies to every request. The first rule that matches wins, and a
+  header has a value matching one of its patterns), or both, when the key and
+  a header must both match; a rule with neither applies to every request. The first rule that matches wins, and a
   request no rule matches keeps full access. Header names and values, models
   and providers match without case; keys match exactly. Every CLI already says
   who it is, so one shared key works:
@@ -33,14 +33,14 @@ websockets for Codex.
     model-scopes:
       - headers: {user-agent: ["claude-cli/*", "claude-code/*"]}   # Claude Code
         providers: ["anthropic"]           # provider or owned_by
-      - headers: {originator: ["*"], x-codex-window-id: ["*"]}     # Codex, also inside T3 Code
-        providers: ["openai"]
-        models: ["gpt-*", "codex-*"]       # model ID globs
       - headers: {user-agent: ["opencode/*"]}                      # OpenCode
         providers: ["opencode-go"]
       - headers: {user-agent: ["*agy_acp*"]}                       # Antigravity's ACP server
         providers: ["antigravity"]
-        models: ["gemini-*"]
+        models: ["gemini-*"]               # model ID globs
+      - headers: {originator: ["*"], x-codex-window-id: ["*"]}     # Codex, also inside T3 Code
+        providers: ["openai"]
+        models: ["gpt-*", "codex-*"]
       - excluded-providers: ["anthropic", "claude"]  # everyone else: not the Claude subscription
   ```
 
@@ -48,7 +48,9 @@ websockets for Codex.
   can send Claude Code's user agent. The key still decides who gets in; the
   headers keep each of the key holder's CLIs on its own models. Codex names
   its originator and user agent after the app that embeds it (`T3 Code` in
-  T3), so match Codex on any `originator` or its `x-codex-window-id`.
+  T3), so match Codex on any `originator` or its `x-codex-window-id`, and put
+  that rule after the rules that match a user agent. Codex's model list sends
+  `originator` but no window ID.
 
   A scoped request sees only in-scope models in every listing (OpenAI and
   Anthropic `/v1/models`, the Codex catalog, Gemini `/v1beta/models`, and the

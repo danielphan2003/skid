@@ -22,6 +22,11 @@ var scopeClients = map[string]map[string]string{
 	// the originator and user agent after itself.
 	"codex exec":  {"Originator": "codex_exec", "User-Agent": "codex_exec/0.167.0 (CachyOS Linux Rolling Release; x86_64) unknown (codex_exec; 0.167.0)", "X-Codex-Window-Id": "w"},
 	"codex in t3": {"Originator": "T3 Code", "User-Agent": "T3 Code/0.167.0 (CachyOS Linux Rolling Release; x86_64) unknown (T3 Code; 0.0.0)", "X-Codex-Window-Id": "w"},
+	// Codex's model list (/v1/models?client_version=...) carries no window ID.
+	"codex exec list":  {"Originator": "codex_exec", "User-Agent": "codex_exec/0.167.0 (CachyOS Linux Rolling Release; x86_64) unknown (codex_exec; 0.167.0)"},
+	"codex in t3 list": {"Originator": "T3 Code", "User-Agent": "T3 Code/0.167.0 (CachyOS Linux Rolling Release; x86_64) unknown (T3 Code; 0.0.0)"},
+	// A client that sends OpenCode's user agent and an originator is OpenCode.
+	"opencode with originator": {"User-Agent": "opencode/latest/2.2.5/cli", "Originator": "opencode"},
 	// OpenCode 2.2.5, also on the opencode-cliproxy plugin's model list.
 	"opencode": {"User-Agent": "opencode/latest/2.2.5/cli"},
 	// T3's Antigravity ACP server 1.3.0 on its genai gateway.
@@ -32,9 +37,10 @@ var scopeClients = map[string]map[string]string{
 // scopeClientRules are the rules factory's skid-routing.sh sets.
 var scopeClientRules = []proxyconfig.APIKeyModelScope{
 	{Headers: map[string][]string{"user-agent": {"claude-cli/*", "claude-code/*"}}, Providers: []string{"anthropic"}},
-	{Headers: map[string][]string{"originator": {"*"}, "x-codex-window-id": {"*"}}, Providers: []string{"openai"}},
 	{Headers: map[string][]string{"user-agent": {"opencode/*"}}, Providers: []string{"opencode-go"}, Models: []string{"opencode-go/*"}},
 	{Headers: map[string][]string{"user-agent": {"*agy_acp*"}}, Providers: []string{"antigravity"}, Models: []string{"gemini-*"}},
+	// Codex's rule matches any originator, so it comes after the user-agent rules.
+	{Headers: map[string][]string{"originator": {"*"}, "x-codex-window-id": {"*"}}, Providers: []string{"openai"}},
 	{ExcludedProviders: []string{"anthropic", "claude"}},
 }
 
@@ -54,6 +60,8 @@ func TestModelScopeByClientHeaders(t *testing.T) {
 		{"opencode", "opencode-go/glm-5.2", "opencode-go"},
 		{"opencode", "claude-sonnet-5", ""},
 		{"opencode", "gpt-6-luna", ""},
+		{"opencode with originator", "opencode-go/glm-5.2", "opencode-go"},
+		{"opencode with originator", "gpt-6-luna", ""},
 		{"antigravity", "gemini-3-flash", "antigravity"},
 		{"antigravity", "claude-opus-4-6-thinking", ""},
 		// Any other client may use everything but the Claude logins.
@@ -70,7 +78,7 @@ func TestModelScopeByClientHeaders(t *testing.T) {
 				for attempt := 0; attempt < 4; attempt++ {
 					rr := serveScoped(server, http.MethodPost, endpoint.path(tc.model), scopeUnscopedKey, endpoint.body(tc.model), scopeClients[tc.client])
 					if tc.wantProvider == "" {
-						assertScopeRefusal(t, endpoint.api, tc.client == "opencode", tc.model, rr)
+						assertScopeRefusal(t, endpoint.api, strings.HasPrefix(tc.client, "opencode"), tc.model, rr)
 						continue
 					}
 					if rr.Code == http.StatusNotFound || rr.Code == http.StatusUnauthorized || strings.Contains(rr.Body.String(), "Model is unavailable") {
@@ -103,7 +111,8 @@ func TestModelScopeByClientHeaders(t *testing.T) {
 			want         []string
 		}{
 			{"claude code list", "/v1/models?limit=1000", []string{"claude-sonnet-5", "claude-opus-4-6-thinking"}},
-			{"codex in t3", "/v1/models?client_version=0.167.0", []string{"gpt-6-luna"}},
+			{"codex in t3 list", "/v1/models?client_version=0.167.0", []string{"gpt-6-luna"}},
+			{"codex exec list", "/v1/models?client_version=0.167.0", []string{"gpt-6-luna"}},
 			{"opencode", "/v1/models", []string{"opencode-go/glm-5.2", "opencode-go/claude-haiku-5-5"}},
 			{"antigravity", "/v1beta/models", []string{"gemini-3-flash"}},
 			{"other", "/v1/models", []string{"claude-opus-4-6-thinking", "gpt-6-luna", "gemini-3-flash", "opencode-go/glm-5.2", "opencode-go/claude-haiku-5-5"}},
@@ -136,7 +145,8 @@ func TestModelScopeByClientHeaders(t *testing.T) {
 		for model, wantProvider := range map[string]string{"gpt-6-luna": "codex", "claude-sonnet-5": ""} {
 			calls.take()
 			header := http.Header{"Authorization": []string{"Bearer " + scopeUnscopedKey}}
-			for k, v := range scopeClients["codex in t3"] {
+			// Codex's websocket handshake may carry only its originator.
+			for k, v := range scopeClients["codex in t3 list"] {
 				header.Set(k, v)
 			}
 			conn, _, err := websocket.DefaultDialer.Dial(wsURL, header)

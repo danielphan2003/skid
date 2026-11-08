@@ -123,8 +123,8 @@ access:
     - "your-api-key-3"
 
   # Optional per-client model scopes (skid). A rule picks requests by client key (`keys`), by
-  # header (`headers`: any named header with a value matching one of its patterns), or both; a
-  # rule with neither applies to every request. The first matching rule decides what the request
+  # header (`headers`: any named header with a value matching one of its patterns), or both (then
+  # the key and a header must both match); a rule with neither applies to every request. The first matching rule decides what the request
   # can list in every model listing and call on every generation endpoint; a request no rule
   # matches sees and uses every model. `*` matches any characters. Headers identify a client but
   # do not authenticate it. `providers` / `excluded-providers` match a model's upstream provider
@@ -136,15 +136,15 @@ access:
   # model-scopes:
   #   - headers: {user-agent: ["claude-cli/*", "claude-code/*"]}   # Claude Code
   #     providers: ["anthropic"]
-  #   - headers: {originator: ["*"], x-codex-window-id: ["*"]}     # Codex, also inside T3 Code
-  #     providers: ["openai"]
-  #     models: ["gpt-*", "codex-*"]
   #   - headers: {user-agent: ["opencode/*"]}                      # OpenCode
   #     providers: ["opencode-go"]
   #     models: ["opencode-go/*"]
   #   - headers: {user-agent: ["*agy_acp*"]}                       # Antigravity's ACP server
   #     providers: ["antigravity"]
   #     models: ["gemini-*"]
+  #   - headers: {originator: ["*"], x-codex-window-id: ["*"]}     # Codex (after the user-agent rules)
+  #     providers: ["openai"]
+  #     models: ["gpt-*", "codex-*"]
   #   - keys: ["sk-guest-*"]                                       # by key instead
   #     excluded-providers: ["anthropic", "claude"]
   #   - excluded-providers: ["anthropic", "claude"]                # everyone else
