@@ -64,6 +64,24 @@ func TestParseModelsWithoutEfforts(t *testing.T) {
 	}
 }
 
+// A catalog that changes only a model's efforts is a change, so the model is
+// registered again with its new levels.
+func TestSameModelComparesEfforts(t *testing.T) {
+	parse := func(efforts string) Model {
+		models, errParse := ParseModels([]byte(`{"data":[{"id":"m","type":"chat","capabilities":{"reasoning":{"effort":` + efforts + `}}}]}`))
+		if errParse != nil {
+			t.Fatal(errParse)
+		}
+		return models[0]
+	}
+	if !sameModel(parse(`["low","high"]`), parse(`["low","high"]`)) {
+		t.Fatal("equal efforts differ")
+	}
+	if sameModel(parse(`["low","high"]`), parse(`["low","high","max"]`)) || sameModel(parse(`["low"]`), parse(`[]`)) {
+		t.Fatal("an efforts-only change is not a change")
+	}
+}
+
 func TestParseModelsRejectsBadCatalogs(t *testing.T) {
 	for name, body := range map[string]string{
 		"not json":       `<html>`,

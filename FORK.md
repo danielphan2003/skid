@@ -123,7 +123,7 @@ websockets for Codex.
   `max-completion-tokens` for the output limit, and OpenCode Go's models take
   theirs, and their reasoning efforts, from Go's catalog. Upstream code
   touched: one call and one comment in `openai_handlers.go`, one field and its
-  getter in `OpenAICompatibilityModel`, one interface and four lines in
+  getter in `OpenAICompatibilityModel`, one interface and three lines in
   `buildConfiguredModelInfo` (`service_models.go`), and the two limits in
   `ComputeOpenAICompatModelsHash` (`internal/modelconfig/model_hash.go`).
 
@@ -163,7 +163,10 @@ API differs). On top of that:
   fetched when the entry appears and hourly after. The entry needs no `models`;
   any it lists keep their settings, and the catalog adds the rest. A failed
   fetch keeps the last list. Before the first fetch succeeds, only the entry's
-  own `models` are served.
+  own `models` are served. A model's reasoning efforts in the catalog are the
+  levels skid accepts for it: an OpenAI-format request with an effort Go does
+  not list for that model is refused, as `high` on `kimi-k3` (`max` only).
+  Models whose catalog entry lists no efforts get skid's default.
 - **`x-opencode-session`**, the conversation ID Go routes and caches by, is set
   on every request (`internal/opencodego/session.go`):
   1. a value the client sends itself (OpenCode, Hermes, Pi) is forwarded as is;
