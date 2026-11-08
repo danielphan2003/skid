@@ -40,14 +40,45 @@ func TestParseModelsRecordedCatalog(t *testing.T) {
 	if kimi.DisplayName != "Kimi K3" || kimi.MaxContextLength != 1048576 || !slices.Equal(kimi.InputModalities, []string{"text", "image"}) || kimi.Free {
 		t.Errorf("kimi-k3 = %+v", kimi)
 	}
-	if deepseek := byName["deepseek-v4-pro"]; !slices.Equal(deepseek.InputModalities, []string{"text"}) || deepseek.MaxContextLength != 1000000 {
+	if deepseek := byName["deepseek-v4-pro"]; !slices.Equal(deepseek.InputModalities, []string{"text"}) || deepseek.MaxContextLength != 1000000 || deepseek.MaxCompletionTokens != 384000 {
 		t.Errorf("deepseek-v4-pro = %+v", deepseek)
+	}
+	if thinking := byName["deepseek-v4-pro"].Thinking; thinking == nil || !slices.Equal(thinking.Levels, []string{"high", "max"}) {
+		t.Errorf("deepseek-v4-pro thinking = %+v, want Go's efforts high and max", thinking)
 	}
 	if !byName["beam-free"].Free {
 		t.Error("beam-free is not marked free")
 	}
 	if _, ok := byName["qwen3.8-max"]; !ok {
 		t.Error("a model served on the Messages API is missing; Go translates it for Chat Completions")
+	}
+}
+
+func TestParseModelsWithoutEfforts(t *testing.T) {
+	models, errParse := ParseModels([]byte(`{"data":[{"id":"mimo-v2.6-pro","type":"chat","capabilities":{"reasoning":{"supported":true}}}]}`))
+	if errParse != nil {
+		t.Fatal(errParse)
+	}
+	if models[0].Thinking != nil {
+		t.Fatalf("a model without efforts got thinking %+v; the proxy's default should apply", models[0].Thinking)
+	}
+}
+
+// A catalog that changes only a model's efforts is a change, so the model is
+// registered again with its new levels.
+func TestSameModelComparesEfforts(t *testing.T) {
+	parse := func(efforts string) Model {
+		models, errParse := ParseModels([]byte(`{"data":[{"id":"m","type":"chat","capabilities":{"reasoning":{"effort":` + efforts + `}}}]}`))
+		if errParse != nil {
+			t.Fatal(errParse)
+		}
+		return models[0]
+	}
+	if !sameModel(parse(`["low","high"]`), parse(`["low","high"]`)) {
+		t.Fatal("equal efforts differ")
+	}
+	if sameModel(parse(`["low","high"]`), parse(`["low","high","max"]`)) || sameModel(parse(`["low"]`), parse(`[]`)) {
+		t.Fatal("an efforts-only change is not a change")
 	}
 }
 

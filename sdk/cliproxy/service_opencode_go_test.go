@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -12,8 +13,10 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
 	internalregistry "github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	runtimeexecutor "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+	"github.com/tidwall/gjson"
 )
 
 func openCodeGoTestConfig(baseURL string) *config.Config {
@@ -112,6 +115,22 @@ func TestOpenCodeGoModelsComeFromCatalog(t *testing.T) {
 		if !registry.ClientSupportsModel(goAuth.ID, model) {
 			t.Errorf("Go does not serve %s; registered %d models", model, len(registry.GetModelsForClient(goAuth.ID)))
 		}
+	}
+	// Go's reasoning efforts are the levels the proxy lists and accepts, so an
+	// effort beyond the generic low/medium/high reaches Go unchanged.
+	var beam *internalregistry.ModelInfo
+	for _, model := range registry.GetModelsForClient(goAuth.ID) {
+		if model.ID == "opencode-go/beam-free" {
+			beam = model
+		}
+	}
+	if beam == nil || !beam.ExplicitThinking || beam.Thinking == nil || !slices.Equal(beam.Thinking.Levels, []string{"low", "medium", "high", "xhigh", "max"}) {
+		t.Fatalf("beam-free = %+v", beam)
+	}
+	body := []byte(`{"model":"beam-free","reasoning_effort":"xhigh"}`)
+	out, errApply := thinking.ApplyThinkingWithModelInfo(body, body, "beam-free", "openai", "openai", opencodego.ProviderKey, beam)
+	if errApply != nil || gjson.GetBytes(out, "reasoning_effort").String() != "xhigh" {
+		t.Fatalf("xhigh on beam-free gave %s (%v)", out, errApply)
 	}
 	if !registry.ClientSupportsModel(orAuth.ID, "kimi-k3") || registry.ClientSupportsModel(orAuth.ID, "glm-5.3-flash") || registry.ClientSupportsModel(orAuth.ID, "openrouter/glm-5.3-flash") {
 		t.Fatal("another compatible provider's models changed with Go's catalog")
