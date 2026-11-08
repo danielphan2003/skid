@@ -112,6 +112,18 @@ websockets for Codex.
 - OpenCode Go as a native upstream (`internal/opencodego/`,
   `internal/runtime/executor/opencode_go_executor.go`,
   `sdk/cliproxy/service_opencode_go.go`). See [below](#opencode-go).
+- Model details in the OpenAI-format `/v1/models`
+  (`sdk/api/handlers/openai/model_list_metadata.go`): besides `id`, `object`,
+  `created` and `owned_by`, each entry carries `display_name`,
+  `context_length` and `max_completion_tokens` when skid knows them, and
+  `reasoning_efforts` when the model's levels are set explicitly in the config
+  (`thinking.levels`; defaults are left out). A client that presents models it
+  does not know itself, such as OpenCode through opencode-cliproxy, gets
+  their names, limits and efforts from skid. `openai-compatibility` models take
+  `max-completion-tokens` for the output limit, and OpenCode Go's models take
+  theirs from Go's catalog. Upstream code touched: one call in
+  `openai_handlers.go`, one field in `OpenAICompatibilityModel`, and four lines
+  in `buildConfiguredModelInfo`.
 
 Everything else is upstream configuration:
 

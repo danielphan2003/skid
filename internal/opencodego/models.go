@@ -31,6 +31,7 @@ type catalogModel struct {
 	} `json:"modalities"`
 	Limit struct {
 		Context int `json:"context"`
+		Output  int `json:"output"`
 	} `json:"limit"`
 	Cost struct {
 		Text struct {
@@ -76,11 +77,12 @@ func ParseModels(body []byte) ([]Model, error) {
 		inputPrice, outputPrice := entry.Cost.Text.Input.Price, entry.Cost.Text.Output.Price
 		models = append(models, Model{
 			OpenAICompatibilityModel: config.OpenAICompatibilityModel{
-				Name:             id,
-				DisplayName:      strings.TrimSpace(entry.Name),
-				MaxContextLength: max(entry.Limit.Context, 0),
-				InputModalities:  input,
-				OutputModalities: output,
+				Name:                id,
+				DisplayName:         strings.TrimSpace(entry.Name),
+				MaxContextLength:    max(entry.Limit.Context, 0),
+				MaxCompletionTokens: max(entry.Limit.Output, 0),
+				InputModalities:     input,
+				OutputModalities:    output,
 			},
 			Free: inputPrice != nil && outputPrice != nil && *inputPrice == 0 && *outputPrice == 0,
 		})
@@ -178,6 +180,7 @@ func (c *Catalog) Refresh(ctx context.Context, client *http.Client, url string) 
 
 func sameModel(a, b Model) bool {
 	return a.Name == b.Name && a.DisplayName == b.DisplayName && a.MaxContextLength == b.MaxContextLength &&
+		a.MaxCompletionTokens == b.MaxCompletionTokens &&
 		a.Free == b.Free && slices.Equal(a.InputModalities, b.InputModalities) && slices.Equal(a.OutputModalities, b.OutputModalities)
 }
 

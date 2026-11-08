@@ -805,6 +805,11 @@ type modelMaxContextLengthEntry interface {
 	GetMaxContextLength() int
 }
 
+// modelMaxCompletionTokensEntry is a configured model with an output limit (skid).
+type modelMaxCompletionTokensEntry interface {
+	GetMaxCompletionTokens() int
+}
+
 type modelCompatEntry interface {
 	GetIsCompat() bool
 }
@@ -844,6 +849,9 @@ func buildConfiguredModelInfo(model modelEntry, ownedBy, modelType string, creat
 			info.ContextLength = maxContextLength
 			info.MaxContextLength = maxContextLength
 		}
+	}
+	if outputModel, okOutput := any(model).(modelMaxCompletionTokensEntry); okOutput && outputModel.GetMaxCompletionTokens() > 0 {
+		info.MaxCompletionTokens = outputModel.GetMaxCompletionTokens()
 	}
 	if compatModel, okCompat := any(model).(modelCompatEntry); okCompat {
 		info.IsCompat = compatModel.GetIsCompat()

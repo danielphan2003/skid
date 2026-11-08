@@ -40,7 +40,7 @@ func TestParseModelsRecordedCatalog(t *testing.T) {
 	if kimi.DisplayName != "Kimi K3" || kimi.MaxContextLength != 1048576 || !slices.Equal(kimi.InputModalities, []string{"text", "image"}) || kimi.Free {
 		t.Errorf("kimi-k3 = %+v", kimi)
 	}
-	if deepseek := byName["deepseek-v4-pro"]; !slices.Equal(deepseek.InputModalities, []string{"text"}) || deepseek.MaxContextLength != 1000000 {
+	if deepseek := byName["deepseek-v4-pro"]; !slices.Equal(deepseek.InputModalities, []string{"text"}) || deepseek.MaxContextLength != 1000000 || deepseek.MaxCompletionTokens != 384000 {
 		t.Errorf("deepseek-v4-pro = %+v", deepseek)
 	}
 	if !byName["beam-free"].Free {

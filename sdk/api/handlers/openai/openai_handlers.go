@@ -99,6 +99,9 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 			filteredModel["owned_by"] = ownedBy
 		}
 
+		// skid: names, limits and reasoning efforts (model_list_metadata.go).
+		addListedModelMetadata(filteredModel, model)
+
 		filteredModels[i] = filteredModel
 	}
 
