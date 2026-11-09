@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,11 @@ func TestRealCLIsUseWhatSetupWrote(t *testing.T) {
 	eachShell(t, func(t *testing.T, sh shell) {
 		m := newMachine(t)
 		m.real = true
+		for _, dir := range []string{"AppData/Roaming", "AppData/Local"} {
+			if err := os.MkdirAll(filepath.Join(m.home, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if out, err := m.run(t, sh, psKey); err != nil {
 			t.Fatalf("setup failed: %v\n%s", err, out)
 		}

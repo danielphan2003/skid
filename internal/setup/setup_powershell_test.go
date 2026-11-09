@@ -252,7 +252,7 @@ func (m *machine) env(key string) []string {
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		name = strings.ToUpper(name)
-		if drop[name] || (m.real && secretLike(name)) {
+		if drop[name] || (m.real && (secretLike(name) || name == "APPDATA" || name == "LOCALAPPDATA")) {
 			continue
 		}
 		env = append(env, kv)
@@ -264,12 +264,15 @@ func (m *machine) env(key string) []string {
 	vol := filepath.VolumeName(m.home)
 	env = append(env, "HOME="+m.home, "USERPROFILE="+m.home, "HOMEDRIVE="+vol, "HOMEPATH="+strings.TrimPrefix(m.home, vol), "PATH="+path)
 	if m.real {
-		// Nothing but the mock to talk to, and no updater or telemetry.
+		// No updater or telemetry. A CLI can still reach its own services (OpenCode reads its
+		// model catalog), but none has a credential to send.
 		env = append(env, "NO_PROXY=127.0.0.1,localhost", "DISABLE_TELEMETRY=1", "DISABLE_AUTOUPDATER=1",
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "CI=1")
-		// Where the script writes, spelled out: Codex finds its home through the Windows
-		// profile API rather than USERPROFILE, and OpenCode follows XDG when it is set.
-		env = append(env, "CODEX_HOME="+filepath.Join(m.home, ".codex"),
+		// Every config, data and cache root inside the throwaway home, spelled out: Codex finds
+		// its home through the Windows profile API rather than USERPROFILE, OpenCode follows XDG
+		// when it is set, and Windows programs keep state under APPDATA.
+		env = append(env, "CODEX_HOME="+filepath.Join(m.home, ".codex"), "CLAUDE_CONFIG_DIR="+filepath.Join(m.home, ".claude"),
+			"APPDATA="+filepath.Join(m.home, "AppData", "Roaming"), "LOCALAPPDATA="+filepath.Join(m.home, "AppData", "Local"),
 			"XDG_CONFIG_HOME="+filepath.Join(m.home, ".config"), "XDG_DATA_HOME="+filepath.Join(m.home, ".local", "share"),
 			"XDG_CACHE_HOME="+filepath.Join(m.home, ".cache"), "XDG_STATE_HOME="+filepath.Join(m.home, ".local", "state"))
 	}
