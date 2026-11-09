@@ -43,6 +43,25 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: PROBE icacls (temporary)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "probe O'Brien"; New-Item -ItemType Directory -Force $d | Out-Null
+          function Show($t, $f) { "--- $t"; icacls $f }
+          $f1 = Join-Path $d 'v1'; [IO.File]::WriteAllText($f1, 'x'); Show 'created' $f1
+          $null = icacls $f1 /inheritance:r /grant:r "$($env:USERNAME):(R,W)"; Show 'v1: one command' $f1
+          $f2 = Join-Path $d 'v2'; [IO.File]::WriteAllText($f2, 'x')
+          $null = icacls $f2 /inheritance:r; Show 'v2 step 1: inheritance:r' $f2
+          $null = icacls $f2 /grant:r "$($env:USERNAME):(R,W)"; Show 'v2 step 2: grant' $f2
+          $f3 = Join-Path $d 'v3'; [IO.File]::WriteAllText($f3, 'x')
+          $null = icacls $f3 /inheritance:r /grant:r "$($env:USERNAME):(R,W)" /remove:g 'BUILTIN\Administrators' 'NT AUTHORITY\SYSTEM'; Show 'v3: + remove:g' $f3
+          $f4 = Join-Path $d 'v4'; [IO.File]::WriteAllText($f4, 'x')
+          $acl = Get-Acl $f4; $acl.SetAccessRuleProtection($true, $false)
+          foreach ($r in @($acl.Access)) { $null = $acl.RemoveAccessRule($r) }
+          $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule("$($env:USERDOMAIN)\$($env:USERNAME)", 'Read,Write', 'Allow')))
+          Set-Acl $f4 $acl; Show 'v4: Set-Acl' $f4
+          "USERNAME=$($env:USERNAME) USERDOMAIN=$($env:USERDOMAIN)"; whoami
       - name: Show the shells under test
         shell: pwsh
         run: |

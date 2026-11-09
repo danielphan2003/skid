@@ -27,6 +27,8 @@ function Write-Text([string]$path, [string]$text) {
   [IO.File]::WriteAllText("$path.tmp", $text, (New-Object Text.UTF8Encoding $false))
   Move-Item -Force -LiteralPath "$path.tmp" -Destination $path
 }
+# Windows PowerShell 5.1 reads a BOM-less file as ANSI with Get-Content, which garbles UTF-8.
+function Read-Text([string]$path) { [IO.File]::ReadAllText($path, (New-Object Text.UTF8Encoding $false)) }
 # Forward slashes work for PowerShell, Git Bash, cmd and OpenCode alike.
 function Slashed([string]$path) { $path -replace '\\', '/' }
 
@@ -64,7 +66,7 @@ Write-Host "skid setup: using $url"
 # before anything is written.
 function Read-Json([string]$path) {
   if (-not (Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -eq 0) { return [pscustomobject]@{} }
-  try { Get-Content -Raw -LiteralPath $path | ConvertFrom-Json }
+  try { Read-Text $path | ConvertFrom-Json }
   catch { Fail "cannot parse $path ($($_.Exception.Message)); fix it, then run this again." }
 }
 $claudeSettingsPath = Join-Path $claudeDir 'settings.json'
@@ -107,7 +109,7 @@ New-Item -ItemType Directory -Force -Path $codexDir | Out-Null
 $codexConfigPath = Join-Path $codexDir 'config.toml'
 Backup $codexConfigPath
 $text = ''
-if (Test-Path -LiteralPath $codexConfigPath) { $text = (Get-Content -Raw -LiteralPath $codexConfigPath) -replace "`r`n", "`n" }
+if (Test-Path -LiteralPath $codexConfigPath) { $text = (Read-Text $codexConfigPath) -replace "`r`n", "`n" }
 if ($null -eq $text) { $text = '' }
 $text = [regex]::Replace($text, '(?ms)^\[model_providers\.(cliproxy|skid)(\.[^\]]*)?\]\n.*?(?=^\[|\z)', '')
 $first = [regex]::Match($text, '(?m)^\[')
