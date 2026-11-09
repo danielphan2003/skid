@@ -1,0 +1,52 @@
+name: setup-ps1-windows
+
+# Runs skid's served /setup.ps1 for real, on Windows PowerShell 5.1 and
+# PowerShell 7, against stub CLIs and a mock skid (internal/setup/setup_powershell_test.go).
+# Only fake keys. Upstream's workflows stay disabled: see FORK.md.
+
+on:
+  pull_request:
+    paths:
+      - internal/setup/**
+      - go.mod
+      - go.sum
+      - .github/workflows/setup-ps1-windows.yml
+  push:
+    branches:
+      - main
+    paths:
+      - internal/setup/**
+      - go.mod
+      - go.sum
+      - .github/workflows/setup-ps1-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-ps1-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup-ps1:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      # A missing powershell or pwsh fails the job instead of skipping its tests.
+      SKID_REQUIRE_POWERSHELL: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Show the shells under test
+        shell: pwsh
+        run: |
+          powershell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+          pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+      - name: Run setup.ps1 under Windows PowerShell 5.1 and PowerShell 7
+        run: go test -count=1 -v -run 'PowerShellSetup' ./internal/setup/

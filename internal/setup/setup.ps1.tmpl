@@ -90,7 +90,9 @@ if ($env:OS -eq 'Windows_NT') {
   $null = icacls $keyFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)"
 }
 $keyPath = Slashed $keyFile
-$readKey = "(Get-Content -Raw -LiteralPath '$keyPath').Trim()"
+# The path sits in a single-quoted string, where a quote (C:\Users\O'Brien) is doubled.
+$quotedKeyPath = $keyPath.Replace("'", "''")
+$readKey = "(Get-Content -Raw -LiteralPath '$quotedKeyPath').Trim()"
 
 # 4. Claude Code: skid's base URL and the key through a helper.
 Backup $claudeSettingsPath
@@ -103,9 +105,9 @@ Write-Json $claudeSettingsPath $claudeSettings
 # 5. Codex: provider skid on the Responses API, as the default.
 New-Item -ItemType Directory -Force -Path $codexDir | Out-Null
 $codexConfigPath = Join-Path $codexDir 'config.toml'
-if (-not (Test-Path -LiteralPath $codexConfigPath)) { New-Item -ItemType File -Path $codexConfigPath | Out-Null }
 Backup $codexConfigPath
-$text = (Get-Content -Raw -LiteralPath $codexConfigPath) -replace "`r`n", "`n"
+$text = ''
+if (Test-Path -LiteralPath $codexConfigPath) { $text = (Get-Content -Raw -LiteralPath $codexConfigPath) -replace "`r`n", "`n" }
 if ($null -eq $text) { $text = '' }
 $text = [regex]::Replace($text, '(?ms)^\[model_providers\.(cliproxy|skid)(\.[^\]]*)?\]\n.*?(?=^\[|\z)', '')
 $first = [regex]::Match($text, '(?m)^\[')
