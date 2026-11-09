@@ -186,7 +186,10 @@ func pathWithoutCLIs() string {
 
 func (m *machine) env(key string) []string {
 	drop := map[string]bool{"SKID_API_KEY": true, "CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true,
-		"HOME": true, "USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "PATH": true}
+		"HOME": true, "USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "PATH": true,
+		// Inherited from a PowerShell 7 parent, it stops Windows PowerShell 5.1 loading its own
+		// modules; a user's fresh shell has the default.
+		"PSMODULEPATH": true}
 	var env []string
 	for _, kv := range os.Environ() {
 		if name, _, _ := strings.Cut(kv, "="); !drop[strings.ToUpper(name)] {
