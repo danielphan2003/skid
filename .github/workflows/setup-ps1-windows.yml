@@ -43,30 +43,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: PROBE icacls (temporary)
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $probe = @'
-          $ErrorActionPreference = 'Stop'
-          function Show($t, $f) { "--- $($PSVersionTable.PSVersion) $t"; icacls $f }
-          $base = Join-Path $env:TEMP ("p" + [guid]::NewGuid().ToString('N').Substring(0,6))
-          foreach ($name in "Jane O'Brien", 'plain') {
-            $dir = Join-Path $base "$name\.config\skid"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            foreach ($mode in 'move', 'direct') {
-              $k = Join-Path $dir "key-$mode"
-              if ($mode -eq 'move') {
-                [IO.File]::WriteAllText("$k.tmp", 'x', (New-Object Text.UTF8Encoding $false)); Move-Item -Force -LiteralPath "$k.tmp" -Destination $k
-              } else { [IO.File]::WriteAllText($k, 'x', (New-Object Text.UTF8Encoding $false)) }
-              "== $name / $mode"; Show 'before' $k
-              "-- icacls output:"; icacls $k /inheritance:r /grant:r "$($env:USERNAME):(R,W)"; "exit=$LASTEXITCODE"
-              Show 'after' $k
-            }
-          }
-          '@
-          $f = Join-Path $env:RUNNER_TEMP 'probe.ps1'; Set-Content -LiteralPath $f -Value $probe
-          powershell -NoProfile -File $f
-          pwsh -NoProfile -File $f
       - name: Show the shells under test
         shell: pwsh
         run: |

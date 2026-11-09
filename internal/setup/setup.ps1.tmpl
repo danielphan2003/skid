@@ -89,7 +89,14 @@ New-Item -ItemType Directory -Force -Path (Split-Path $keyFile) | Out-Null
 Write-Text $keyFile $key
 Remove-Variable key
 if ($env:OS -eq 'Windows_NT') {
-  $null = icacls $keyFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)"
+  # Current user only. icacls /inheritance:r would leave the SYSTEM and Administrators
+  # entries a new file gets from its creator's token, so build the ACL from nothing.
+  $acl = Get-Acl -LiteralPath $keyFile
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($rule in @($acl.Access)) { $null = $acl.RemoveAccessRule($rule) }
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'Read,Write', 'Allow')))
+  Set-Acl -LiteralPath $keyFile -AclObject $acl
 }
 $keyPath = Slashed $keyFile
 # The path sits in a single-quoted string, where a quote (C:\Users\O'Brien) is doubled.
