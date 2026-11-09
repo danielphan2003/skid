@@ -73,9 +73,18 @@ function Read-Json([string]$path) {
     # PowerShell 7 turns a date-like string into a date and writes it back changed.
     $options = @{}
     if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $options.DateKind = 'String' }
+    elseif ($PSVersionTable.PSEdition -eq 'Core' -and $text -match '"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}') {
+      # PowerShell 7.0 to 7.4 cannot keep these as strings; refuse rather than change them.
+      throw "PowerShell $($PSVersionTable.PSVersion) would rewrite the dates in it; use Windows PowerShell or PowerShell 7.5+"
+    }
     $text | ConvertFrom-Json @options
   }
-  catch { Fail "cannot parse $path ($($_.Exception.Message)); fix it, then run this again." }
+  catch {
+    # Windows PowerShell 5.1 ends its parse error with the whole file, which can hold keys.
+    $why = $_.Exception.Message -replace '(?s) \(\d+\): .*$', ''
+    if ($why.Length -gt 160) { $why = $why.Substring(0, 160) }
+    Fail "cannot parse $path ($why); fix it, then run this again."
+  }
 }
 $claudeSettingsPath = Join-Path $claudeDir 'settings.json'
 $opencodeConfigPath = Join-Path $opencodeDir 'opencode.json'

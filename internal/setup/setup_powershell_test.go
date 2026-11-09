@@ -32,6 +32,8 @@ import (
 const (
 	psKey      = "sk-skid-fake-0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 	psWrongKey = "sk-skid-fake-wrong-9999999999999999999999999999"
+	// A key of some other service in a user's config; a parse failure must not show it.
+	psOtherKey = "sk-other-fake-1111222233334444"
 )
 
 // Settings a user already has. They carry what a naive rewrite loses: nulls,
@@ -212,7 +214,7 @@ func (m *machine) run(t *testing.T, sh shell, key string) (string, error) {
 	cmd := exec.CommandContext(ctx, sh.path, "-NoProfile", "-NonInteractive", "-Command", "irm "+m.server.URL+"/setup.ps1 | iex")
 	cmd.Env = m.env(key)
 	out, err := cmd.CombinedOutput()
-	for _, secret := range []string{psKey, psWrongKey} {
+	for _, secret := range []string{psKey, psWrongKey, psOtherKey} {
 		if bytes.Contains(out, []byte(secret)) {
 			t.Fatal("the script printed a key") // not the output: it holds the key
 		}
@@ -561,7 +563,7 @@ func TestPowerShellSetupFailsBeforeWriting(t *testing.T) {
 			setup: func(t *testing.T, m *machine) { t.Setenv(URLsEnv, m.dead) }},
 		{name: "opencode.json with a comment", tools: allTools, key: psKey, expect: "cannot parse",
 			setup: func(t *testing.T, m *machine) {
-				write(t, m.paths.opencode, "{\n  // my note\n  \"theme\": \"x\"\n}\n")
+				write(t, m.paths.opencode, "{\n  // my note\n  \"theme\": \"x\",\n  \"provider\": {\"o\": {\"options\": {\"apiKey\": \""+psOtherKey+"\"}}}\n}\n")
 			}},
 		{name: "unparseable settings.json", tools: allTools, key: psKey, expect: "cannot parse",
 			setup: func(t *testing.T, m *machine) { write(t, m.paths.claude, "{not json") }},
