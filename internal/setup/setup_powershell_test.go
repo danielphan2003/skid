@@ -19,7 +19,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -50,7 +49,8 @@ const seedClaude = `{
   "one": ["x"],
   "empty": {},
   "text": "héllo ✓ <b> & 'q'",
-  "stamp": "2025-01-02T03:04:05Z"
+  "stamp": "2025-01-02T03:04:05Z",
+  "stampOffset": "2025-01-02T03:04:05.000+07:00"
 }
 `
 
@@ -85,7 +85,8 @@ const seedOpenCode = `{
   "plugins": ["some-plugin", {"package": "./plugins/other", "options": {"a": 1}},
               {"package": "./plugins/skid", "options": {"baseURL": "https://old.example.com/v1"}}],
   "mcp": {"x": {"type": "local", "command": ["x"], "enabled": true}},
-  "stamp": "2025-01-02T03:04:05Z"
+  "stamp": "2025-01-02T03:04:05Z",
+  "stampOffset": "2025-01-02T03:04:05.000+07:00"
 }
 `
 
@@ -186,10 +187,7 @@ func pathWithoutCLIs() string {
 
 func (m *machine) env(key string) []string {
 	drop := map[string]bool{"SKID_API_KEY": true, "CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true,
-		"HOME": true, "USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "PATH": true,
-		// Inherited from a PowerShell 7 parent, it stops Windows PowerShell 5.1 loading its own
-		// modules; a user's fresh shell has the default.
-		"PSMODULEPATH": true}
+		"HOME": true, "USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "PATH": true}
 	var env []string
 	for _, kv := range os.Environ() {
 		if name, _, _ := strings.Cut(kv, "="); !drop[strings.ToUpper(name)] {
@@ -368,10 +366,8 @@ func (m *machine) checkKeyYield(t *testing.T, helper string, codex map[string]an
 	}
 }
 
-var aclEntry = regexp.MustCompile(`(\S+):((?:\([A-Za-z,]+\))+)`)
-
 // checkKeyFile wants exactly the fake key, no BOM, and on Windows an ACL that
-// is the current user with read and write, and nothing inherited.
+// is the current user with read, write and delete, and nothing else.
 func (m *machine) checkKeyFile(t *testing.T) {
 	t.Helper()
 	if got := read(t, m.paths.key); got != psKey {
@@ -384,10 +380,17 @@ func (m *machine) checkKeyFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("icacls: %v\n%s", err, out)
 	}
-	entries := aclEntry.FindAllStringSubmatch(string(out), -1)
-	user := strings.ToLower(`\` + os.Getenv("USERNAME"))
-	if len(entries) != 1 || entries[0][2] != "(R,W)" || !strings.HasSuffix(strings.ToLower(entries[0][1]), user) {
-		t.Errorf("key file ACL is not only %s:(R,W):\n%s", os.Getenv("USERNAME"), out)
+	// Each entry is "<account>:(rights)"; the first shares its line with the path. An account
+	// name can hold spaces, so match on the line's text around the ":(".
+	var entries []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if i := strings.LastIndex(line, ":("); i >= 0 {
+			entries = append(entries, strings.TrimSpace(line[:i])+" "+strings.TrimSpace(line[i+1:]))
+		}
+	}
+	user := strings.ToLower(`\` + os.Getenv("USERNAME") + " (R,W,D)")
+	if len(entries) != 1 || !strings.HasSuffix(strings.ToLower(entries[0]), user) {
+		t.Errorf("key file ACL is not only %s:(R,W,D):\n%s", os.Getenv("USERNAME"), out)
 	}
 }
 
@@ -420,8 +423,8 @@ func (m *machine) checkConfigs(t *testing.T, seeded bool) (helper string, codex 
 	// Claude Code
 	claude := decodeJSON(t, read(t, m.paths.claude))
 	helper, _ = claude["apiKeyHelper"].(string)
-	if helper == "" || helper == "old-helper" || !strings.Contains(helper, quotedKey) {
-		t.Errorf("apiKeyHelper = %q", helper)
+	if want := `powershell -NoProfile -Command "(Get-Content -Raw -LiteralPath '` + quotedKey + `').Trim()"`; helper != want {
+		t.Errorf("apiKeyHelper = %q, want %q", helper, want)
 	}
 	wantClaude := map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": url}, "apiKeyHelper": helper}
 	if seeded {
@@ -556,6 +559,10 @@ func TestPowerShellSetupFailsBeforeWriting(t *testing.T) {
 		{name: "missing every CLI", key: psKey, expect: "missing: claude codex opencode"},
 		{name: "skid unreachable", tools: allTools, key: psKey, expect: "could not reach skid",
 			setup: func(t *testing.T, m *machine) { t.Setenv(URLsEnv, m.dead) }},
+		{name: "opencode.json with a comment", tools: allTools, key: psKey, expect: "cannot parse",
+			setup: func(t *testing.T, m *machine) {
+				write(t, m.paths.opencode, "{\n  // my note\n  \"theme\": \"x\"\n}\n")
+			}},
 		{name: "unparseable settings.json", tools: allTools, key: psKey, expect: "cannot parse",
 			setup: func(t *testing.T, m *machine) { write(t, m.paths.claude, "{not json") }},
 	}

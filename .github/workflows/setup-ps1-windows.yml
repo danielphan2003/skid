@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - internal/setup/**
+      - .gitattributes
       - go.mod
       - go.sum
       - .github/workflows/setup-ps1-windows.yml
@@ -16,6 +17,7 @@ on:
       - main
     paths:
       - internal/setup/**
+      - .gitattributes
       - go.mod
       - go.sum
       - .github/workflows/setup-ps1-windows.yml
@@ -49,4 +51,4 @@ jobs:
           powershell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
           pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
       - name: Run setup.ps1 under Windows PowerShell 5.1 and PowerShell 7
-        run: go test -count=1 -v -run 'PowerShellSetup' ./internal/setup/
+        run: go test -count=1 -v -run 'PowerShellSetup|TestVendored|TestScripts' ./internal/setup/

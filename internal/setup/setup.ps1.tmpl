@@ -66,7 +66,15 @@ Write-Host "skid setup: using $url"
 # before anything is written.
 function Read-Json([string]$path) {
   if (-not (Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -eq 0) { return [pscustomobject]@{} }
-  try { Read-Text $path | ConvertFrom-Json }
+  try {
+    $text = Read-Text $path
+    # PowerShell 7 quietly drops comments and trailing commas, which OpenCode accepts; 5.1 refuses them.
+    if ($PSVersionTable.PSEdition -eq 'Core') { $null = [Text.Json.JsonDocument]::Parse($text) }
+    # PowerShell 7 turns a date-like string into a date and writes it back changed.
+    $options = @{}
+    if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $options.DateKind = 'String' }
+    $text | ConvertFrom-Json @options
+  }
   catch { Fail "cannot parse $path ($($_.Exception.Message)); fix it, then run this again." }
 }
 $claudeSettingsPath = Join-Path $claudeDir 'settings.json'
@@ -86,18 +94,22 @@ function Backup([string]$path) {
 }
 
 New-Item -ItemType Directory -Force -Path (Split-Path $keyFile) | Out-Null
-Write-Text $keyFile $key
-Remove-Variable key
-if ($env:OS -eq 'Windows_NT') {
-  # Current user only. icacls /inheritance:r would leave the SYSTEM and Administrators
-  # entries a new file gets from its creator's token, so build the ACL from nothing.
-  $acl = Get-Acl -LiteralPath $keyFile
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($rule in @($acl.Access)) { $null = $acl.RemoveAccessRule($rule) }
-  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
-  $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'Read,Write', 'Allow')))
-  Set-Acl -LiteralPath $keyFile -AclObject $acl
+# The key goes into a file that is locked to the current user before the key is written.
+$keyTmp = "$keyFile.tmp"
+New-Item -ItemType File -Force -Path $keyTmp | Out-Null
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+  # /inheritance:r alone keeps the SYSTEM and Administrators entries that a new file gets from
+  # its creator's token, so remove them by SID (their names are localized).
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $null = icacls $keyTmp /inheritance:r /remove:g '*S-1-5-18' '*S-1-5-32-544' /grant:r "*${me}:(R,W,D)"
+  if ($LASTEXITCODE -ne 0) {
+    Remove-Item -Force -LiteralPath $keyTmp
+    Fail 'could not restrict the key file to the current user.'
+  }
 }
+[IO.File]::WriteAllText($keyTmp, $key, (New-Object Text.UTF8Encoding $false))
+Move-Item -Force -LiteralPath $keyTmp -Destination $keyFile
+Remove-Variable key
 $keyPath = Slashed $keyFile
 # The path sits in a single-quoted string, where a quote (C:\Users\O'Brien) is doubled.
 $quotedKeyPath = $keyPath.Replace("'", "''")
