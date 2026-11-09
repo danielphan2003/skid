@@ -565,6 +565,10 @@ func TestPowerShellSetupFailsBeforeWriting(t *testing.T) {
 			setup: func(t *testing.T, m *machine) {
 				write(t, m.paths.opencode, "{\n  // my note\n  \"theme\": \"x\",\n  \"provider\": {\"o\": {\"options\": {\"apiKey\": \""+psOtherKey+"\"}}}\n}\n")
 			}},
+		{name: "opencode.json with an unquoted value", tools: allTools, key: psKey, expect: "cannot parse",
+			setup: func(t *testing.T, m *machine) {
+				write(t, m.paths.opencode, "{\"provider\": {\"o\": {\"options\": {\"apiKey\": "+psOtherKey+"}}}}\n")
+			}},
 		{name: "unparseable settings.json", tools: allTools, key: psKey, expect: "cannot parse",
 			setup: func(t *testing.T, m *machine) { write(t, m.paths.claude, "{not json") }},
 	}

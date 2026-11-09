@@ -80,9 +80,9 @@ function Read-Json([string]$path) {
     $text | ConvertFrom-Json @options
   }
   catch {
-    # Windows PowerShell 5.1 ends its parse error with the whole file, which can hold keys.
-    $why = $_.Exception.Message -replace '(?s) \(\d+\): .*$', ''
-    if ($why.Length -gt 160) { $why = $why.Substring(0, 160) }
+    # Windows PowerShell 5.1 quotes the file's own text in a parse error, and it may hold keys.
+    $why = 'not valid JSON; Windows PowerShell 5.1 also refuses comments and trailing commas'
+    if ($PSVersionTable.PSEdition -eq 'Core') { $why = $_.Exception.Message }
     Fail "cannot parse $path ($why); fix it, then run this again."
   }
 }
