@@ -52,3 +52,35 @@ jobs:
           pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
       - name: Run setup.ps1 under Windows PowerShell 5.1 and PowerShell 7
         run: go test -count=1 -v -run 'PowerShellSetup|TestVendored|TestScripts' ./internal/setup/
+
+  # The real CLIs, pinned to the versions this was written against, read the
+  # config the script wrote and send the key it points them at to a mock skid.
+  # No account and no real key: the mock only checks the fake one arrives.
+  real-clis:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      SKID_REQUIRE_POWERSHELL: "1"
+      SKID_REAL_CLIS: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install the real CLIs
+        run: npm install -g @anthropic-ai/claude-code@2.1.319 @openai/codex@0.167.0 @opencode/cli@2.2.6
+      - name: Show the CLIs under test
+        shell: pwsh
+        run: |
+          claude --version
+          codex --version
+          opencode --version
+      - name: Run setup.ps1, then the real CLIs
+        run: go test -count=1 -v -run 'RealCLIs' ./internal/setup/

@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -34,6 +35,8 @@ const (
 	psWrongKey = "sk-skid-fake-wrong-9999999999999999999999999999"
 	// A key of some other service in a user's config; a parse failure must not show it.
 	psOtherKey = "sk-other-fake-1111222233334444"
+	// The one model the mock skid lists.
+	psModel = "fake-model-1"
 )
 
 // Settings a user already has. They carry what a naive rewrite loses: nulls,
@@ -116,21 +119,76 @@ type machine struct {
 	server    *httptest.Server
 	dead      string
 	paths     struct{ claude, codex, opencode, key, plugin string }
+	real      bool // run the real CLIs from PATH instead of stubs
+
+	mu   sync.Mutex
+	seen []request
+}
+
+// request is what the mock skid saw. Credentials are classified, never kept:
+// "key" is psKey, "other" is anything else, "none" is nothing.
+type request struct{ method, path, cred string }
+
+func credential(r *http.Request) string {
+	got := []string{r.Header.Get("Authorization"), r.Header.Get("X-Api-Key")}
+	switch {
+	case got[0] == "Bearer "+psKey || got[1] == psKey:
+		return "key"
+	case got[0] != "" || got[1] != "":
+		return "other"
+	}
+	return "none"
+}
+
+// saw reports whether a request of that method reached path (a prefix) with psKey.
+func (m *machine) saw(method, path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.seen {
+		if r.method == method && strings.HasPrefix(r.path, path) && r.cred == "key" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *machine) logSeen(t *testing.T) {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.seen {
+		t.Logf("skid saw %s %s (credential: %s)", r.method, r.path, r.cred)
+	}
 }
 
 func newMachine(t *testing.T, tools ...string) *machine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
+	m := &machine{bin: t.TempDir()}
+	engine.Use(func(c *gin.Context) {
+		m.mu.Lock()
+		m.seen = append(m.seen, request{c.Request.Method, c.Request.URL.Path, credential(c.Request)})
+		m.mu.Unlock()
+	})
 	Register(engine)
+	// The model endpoints answer at once with a 400, which no CLI retries.
+	refuse := func(c *gin.Context) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "mock skid"}})
+	}
+	engine.POST("/v1/messages", refuse)
+	engine.POST("/v1/messages/count_tokens", refuse)
+	engine.POST("/v1/responses", refuse)
+	engine.POST("/v1/chat/completions", refuse)
 	engine.GET("/v1/models", func(c *gin.Context) {
 		if c.GetHeader("Authorization") != "Bearer "+psKey {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid key"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"object": "list", "data": []string{}})
+		c.JSON(http.StatusOK, gin.H{"object": "list", "data": []gin.H{
+			{"id": psModel, "object": "model", "created": 1, "owned_by": "fake", "display_name": "Fake Model"}}})
 	})
-	m := &machine{server: httptest.NewServer(engine), bin: t.TempDir()}
+	m.server = httptest.NewServer(engine)
 	t.Cleanup(m.server.Close)
 
 	// A home with a space and an apostrophe, as real user profiles have.
@@ -192,17 +250,49 @@ func (m *machine) env(key string) []string {
 		"HOME": true, "USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "PATH": true}
 	var env []string
 	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); !drop[strings.ToUpper(name)] {
-			env = append(env, kv)
+		name, _, _ := strings.Cut(kv, "=")
+		name = strings.ToUpper(name)
+		if drop[name] || (m.real && secretLike(name)) {
+			continue
 		}
+		env = append(env, kv)
+	}
+	path := m.bin + string(os.PathListSeparator) + pathWithoutCLIs()
+	if m.real {
+		path = os.Getenv("PATH") // the real CLIs
 	}
 	vol := filepath.VolumeName(m.home)
-	env = append(env, "HOME="+m.home, "USERPROFILE="+m.home, "HOMEDRIVE="+vol, "HOMEPATH="+strings.TrimPrefix(m.home, vol),
-		"PATH="+m.bin+string(os.PathListSeparator)+pathWithoutCLIs())
+	env = append(env, "HOME="+m.home, "USERPROFILE="+m.home, "HOMEDRIVE="+vol, "HOMEPATH="+strings.TrimPrefix(m.home, vol), "PATH="+path)
+	if m.real {
+		// Nothing but the mock to talk to, and no updater or telemetry.
+		env = append(env, "NO_PROXY=127.0.0.1,localhost", "DISABLE_TELEMETRY=1", "DISABLE_AUTOUPDATER=1",
+			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "CI=1")
+		// Where the script writes, spelled out: Codex finds its home through the Windows
+		// profile API rather than USERPROFILE, and OpenCode follows XDG when it is set.
+		env = append(env, "CODEX_HOME="+filepath.Join(m.home, ".codex"),
+			"XDG_CONFIG_HOME="+filepath.Join(m.home, ".config"), "XDG_DATA_HOME="+filepath.Join(m.home, ".local", "share"),
+			"XDG_CACHE_HOME="+filepath.Join(m.home, ".cache"), "XDG_STATE_HOME="+filepath.Join(m.home, ".local", "state"))
+	}
 	if key != "" {
 		env = append(env, "SKID_API_KEY="+key)
 	}
 	return env
+}
+
+// secretLike is a variable a real CLI would read a credential or a config
+// location from; the real CLIs get a home of their own and none of it.
+func secretLike(name string) bool {
+	for _, prefix := range []string{"ANTHROPIC_", "OPENAI_", "CLAUDE", "CODEX", "OPENCODE", "CLIPROXY", "SKID_", "GITHUB_", "XDG_", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	for _, part := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"} {
+		if strings.Contains(name, part) {
+			return true
+		}
+	}
+	return false
 }
 
 // run is `irm <skid>/setup.ps1 | iex` in a fresh shell process, with key in
