@@ -221,6 +221,13 @@ go test -run OpenCodeGo ./internal/runtime/executor/
 git push --force-with-lease origin main
 ```
 
-GitHub Actions are disabled on this repository. Upstream's workflows publish
-Docker Hub images and releases on tag pushes, so never push upstream tags here
-and never enable Actions.
+GitHub Actions are enabled on this repository for one workflow only:
+`setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`), which runs
+the served `/setup.ps1` on a Windows runner under Windows PowerShell 5.1 and
+PowerShell 7 against stub CLIs, a mock skid and fake keys
+(`internal/setup/setup_powershell_test.go`; the same test runs locally with
+`pwsh`). Upstream's six workflows are disabled one by one (`gh workflow
+disable <name>`). They publish Docker Hub images and releases on tag pushes,
+and two rewrite pull requests (retarget to `dev`, close on `AGENTS.md`
+changes), so never push upstream tags here and never enable one of them. After
+a rebase onto upstream, check that a workflow it adds or renames is disabled.

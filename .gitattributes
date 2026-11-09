@@ -1,0 +1,3 @@
+# The setup scripts and the plugin they embed are compared byte for byte (a
+# checkout on Windows must not turn them into CRLF).
+internal/setup/* text eol=lf

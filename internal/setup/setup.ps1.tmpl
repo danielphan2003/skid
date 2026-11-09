@@ -27,6 +27,8 @@ function Write-Text([string]$path, [string]$text) {
   [IO.File]::WriteAllText("$path.tmp", $text, (New-Object Text.UTF8Encoding $false))
   Move-Item -Force -LiteralPath "$path.tmp" -Destination $path
 }
+# Windows PowerShell 5.1 reads a BOM-less file as ANSI with Get-Content, which garbles UTF-8.
+function Read-Text([string]$path) { [IO.File]::ReadAllText($path, (New-Object Text.UTF8Encoding $false)) }
 # Forward slashes work for PowerShell, Git Bash, cmd and OpenCode alike.
 function Slashed([string]$path) { $path -replace '\\', '/' }
 
@@ -64,8 +66,25 @@ Write-Host "skid setup: using $url"
 # before anything is written.
 function Read-Json([string]$path) {
   if (-not (Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -eq 0) { return [pscustomobject]@{} }
-  try { Get-Content -Raw -LiteralPath $path | ConvertFrom-Json }
-  catch { Fail "cannot parse $path ($($_.Exception.Message)); fix it, then run this again." }
+  try {
+    $text = Read-Text $path
+    # PowerShell 7 quietly drops comments and trailing commas, which OpenCode accepts; 5.1 refuses them.
+    if ($PSVersionTable.PSEdition -eq 'Core') { $null = [Text.Json.JsonDocument]::Parse($text) }
+    # PowerShell 7 turns a date-like string into a date and writes it back changed.
+    $options = @{}
+    if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $options.DateKind = 'String' }
+    elseif ($PSVersionTable.PSEdition -eq 'Core' -and $text -match '"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}') {
+      # PowerShell 7.0 to 7.4 cannot keep these as strings; refuse rather than change them.
+      throw "PowerShell $($PSVersionTable.PSVersion) would rewrite the dates in it; use Windows PowerShell or PowerShell 7.5+"
+    }
+    $text | ConvertFrom-Json @options
+  }
+  catch {
+    # Windows PowerShell 5.1 quotes the file's own text in a parse error, and it may hold keys.
+    $why = 'not valid JSON; Windows PowerShell 5.1 also refuses comments and trailing commas'
+    if ($PSVersionTable.PSEdition -eq 'Core') { $why = $_.Exception.Message }
+    Fail "cannot parse $path ($why); fix it, then run this again."
+  }
 }
 $claudeSettingsPath = Join-Path $claudeDir 'settings.json'
 $opencodeConfigPath = Join-Path $opencodeDir 'opencode.json'
@@ -77,35 +96,52 @@ function Set-Property($object, [string]$name, $value) {
 }
 function Write-Json([string]$path, $value) {
   New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
-  Write-Text $path (($value | ConvertTo-Json -Depth 32) + "`n")
+  $json = $value | ConvertTo-Json -Depth 32
+  # Windows PowerShell 5.1 writes ' & < > as \u00XX. That is valid JSON, but OpenCode reads {file:path}
+  # from the raw text, so a path like C:\Users\O'Brien would not be found. Undo it, and leave a
+  # real backslash before "u0027" (written \\u0027) alone.
+  $json = [regex]::Replace($json, '(?<!\\)((?:\\\\)*)\\u00(27|26|3[cCeE])', { param($m) $m.Groups[1].Value + [char][Convert]::ToInt32($m.Groups[2].Value, 16) })
+  Write-Text $path ($json + "`n")
 }
 function Backup([string]$path) {
   if ((Test-Path -LiteralPath $path) -and -not (Test-Path -LiteralPath "$path.bak-skid")) { Copy-Item -LiteralPath $path -Destination "$path.bak-skid" }
 }
 
 New-Item -ItemType Directory -Force -Path (Split-Path $keyFile) | Out-Null
-Write-Text $keyFile $key
-Remove-Variable key
-if ($env:OS -eq 'Windows_NT') {
-  $null = icacls $keyFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)"
+# The key goes into a file that is locked to the current user before the key is written.
+$keyTmp = "$keyFile.tmp"
+New-Item -ItemType File -Force -Path $keyTmp | Out-Null
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+  # /inheritance:r alone keeps the SYSTEM and Administrators entries that a new file gets from
+  # its creator's token, so remove them by SID (their names are localized).
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $null = icacls $keyTmp /inheritance:r /remove:g '*S-1-5-18' '*S-1-5-32-544' /grant:r "*${me}:(R,W,D)"
+  if ($LASTEXITCODE -ne 0) {
+    Remove-Item -Force -LiteralPath $keyTmp
+    Fail 'could not restrict the key file to the current user.'
+  }
 }
+[IO.File]::WriteAllText($keyTmp, $key, (New-Object Text.UTF8Encoding $false))
+Move-Item -Force -LiteralPath $keyTmp -Destination $keyFile
+Remove-Variable key
 $keyPath = Slashed $keyFile
-$readKey = "(Get-Content -Raw -LiteralPath '$keyPath').Trim()"
+# The path sits in a single-quoted string, where a quote (C:\Users\O'Brien) is doubled.
+$quotedKeyPath = $keyPath.Replace("'", "''")
+$readKey = "(Get-Content -Raw -LiteralPath '$quotedKeyPath').Trim()"
 
 # 4. Claude Code: skid's base URL and the key through a helper.
 Backup $claudeSettingsPath
 if (-not $claudeSettings.PSObject.Properties['env']) { Set-Property $claudeSettings 'env' ([pscustomobject]@{}) }
 Set-Property $claudeSettings.env 'ANTHROPIC_BASE_URL' $url
-$claudeSettings.env.PSObject.Properties.Remove('CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY')
 Set-Property $claudeSettings 'apiKeyHelper' "powershell -NoProfile -Command `"$readKey`""
 Write-Json $claudeSettingsPath $claudeSettings
 
 # 5. Codex: provider skid on the Responses API, as the default.
 New-Item -ItemType Directory -Force -Path $codexDir | Out-Null
 $codexConfigPath = Join-Path $codexDir 'config.toml'
-if (-not (Test-Path -LiteralPath $codexConfigPath)) { New-Item -ItemType File -Path $codexConfigPath | Out-Null }
 Backup $codexConfigPath
-$text = (Get-Content -Raw -LiteralPath $codexConfigPath) -replace "`r`n", "`n"
+$text = ''
+if (Test-Path -LiteralPath $codexConfigPath) { $text = (Read-Text $codexConfigPath) -replace "`r`n", "`n" }
 if ($null -eq $text) { $text = '' }
 $text = [regex]::Replace($text, '(?ms)^\[model_providers\.(cliproxy|skid)(\.[^\]]*)?\]\n.*?(?=^\[|\z)', '')
 $first = [regex]::Match($text, '(?m)^\[')
