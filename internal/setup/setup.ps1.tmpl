@@ -96,7 +96,12 @@ function Set-Property($object, [string]$name, $value) {
 }
 function Write-Json([string]$path, $value) {
   New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
-  Write-Text $path (($value | ConvertTo-Json -Depth 32) + "`n")
+  $json = $value | ConvertTo-Json -Depth 32
+  # Windows PowerShell 5.1 writes ' & < > as \u00XX. That is valid JSON, but OpenCode reads {file:path}
+  # from the raw text, so a path like C:\Users\O'Brien would not be found. Undo it, and leave a
+  # real backslash before "u0027" (written \\u0027) alone.
+  $json = [regex]::Replace($json, '(?<!\\)((?:\\\\)*)\\u00(27|26|3[cCeE])', { param($m) $m.Groups[1].Value + [char][Convert]::ToInt32($m.Groups[2].Value, 16) })
+  Write-Text $path ($json + "`n")
 }
 function Backup([string]$path) {
   if ((Test-Path -LiteralPath $path) -and -not (Test-Path -LiteralPath "$path.bak-skid")) { Copy-Item -LiteralPath $path -Destination "$path.bak-skid" }

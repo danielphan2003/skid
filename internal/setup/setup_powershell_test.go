@@ -569,6 +569,11 @@ func (m *machine) checkConfigs(t *testing.T, seeded bool) (helper string, codex 
 		wantOpenCode["plugins"] = []any{"some-plugin", map[string]any{"package": "./plugins/other", "options": map[string]any{"a": float64(1)}}, entry}
 	}
 	sameValue(t, "opencode.json", opencode, wantOpenCode)
+	// OpenCode replaces {file:path} in the raw text, before it parses the JSON, so the path
+	// must not be written with JSON escapes (Windows PowerShell 5.1 writes ' as \u0027).
+	if !strings.Contains(read(t, m.paths.opencode), opencodeKey) {
+		t.Errorf("opencode.json does not hold %s as plain text", opencodeKey)
+	}
 	m.checkPlugin(t)
 	return helper, codex, opencodeKey
 }
