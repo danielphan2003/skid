@@ -100,7 +100,6 @@ $readKey = "(Get-Content -Raw -LiteralPath '$quotedKeyPath').Trim()"
 Backup $claudeSettingsPath
 if (-not $claudeSettings.PSObject.Properties['env']) { Set-Property $claudeSettings 'env' ([pscustomobject]@{}) }
 Set-Property $claudeSettings.env 'ANTHROPIC_BASE_URL' $url
-$claudeSettings.env.PSObject.Properties.Remove('CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY')
 Set-Property $claudeSettings 'apiKeyHelper' "powershell -NoProfile -Command `"$readKey`""
 Write-Json $claudeSettingsPath $claudeSettings
 

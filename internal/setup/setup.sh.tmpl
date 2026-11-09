@@ -83,7 +83,6 @@ path, url, keyfile = sys.argv[1:4]
 s = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) > 0 else {}
 env = s.setdefault("env", {})
 env["ANTHROPIC_BASE_URL"] = url
-env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
 s["apiKeyHelper"] = "cat " + shlex.quote(keyfile)
 with open(path + ".tmp", "w") as f:
     json.dump(s, f, indent=2)

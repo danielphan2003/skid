@@ -41,7 +41,7 @@ const (
 const seedClaude = `{
   "model": "opus",
   "apiKeyHelper": "old-helper",
-  "env": {"KEEP_ME": "1", "ANTHROPIC_BASE_URL": "https://old.example.com"},
+  "env": {"KEEP_ME": "1", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "ANTHROPIC_BASE_URL": "https://old.example.com"},
   "permissions": {"allow": ["Bash(git status:*)"], "deny": []},
   "enabledPlugins": {"a@b": true},
   "statusLine": null,
