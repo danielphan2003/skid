@@ -126,6 +126,20 @@ websockets for Codex.
   getter in `OpenAICompatibilityModel`, one interface and three lines in
   `buildConfiguredModelInfo` (`service_models.go`), and the two limits in
   `ComputeOpenAICompatModelsHash` (`internal/modelconfig/model_hash.go`).
+- Bare Gemini names for Antigravity's effort variants
+  (`sdk/api/handlers/antigravity_effort_variant.go`). Antigravity names each
+  Gemini model by its default effort and the catalog lists one variant, for
+  example `gemini-3.8-flash-high`. The variants are one model, and an effort the
+  client sends overrides the default (upstream #7037). Gemini API clients, such
+  as Antigravity's own ACP runtime used with an API key, ask for the bare name
+  (`gemini-3.8-flash`) and send the effort in the body. When nothing serves a
+  `gemini-*` name, skid serves it with its `-high`, `-medium` or `-low`
+  variant, in that order, provided Antigravity alone serves that variant, so a
+  model never moves to another subscription. A thinking suffix is kept, the
+  client's scope still applies to the variant, and listings are unchanged. New
+  Gemini models work without an `oauth-model-alias` entry. Upstream code
+  touched: one fallback in `getRequestDetailsWithOptions`
+  (`handlers_routing.go`).
 
 Everything else is upstream configuration:
 

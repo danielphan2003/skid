@@ -207,6 +207,11 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 	if len(providers) == 0 && baseModel != resolvedModelName {
 		providers = util.GetProviderName(resolvedModelName)
 	}
+	if len(providers) == 0 {
+		if variant, variantProviders := resolveAntigravityEffortVariant(parsed); variant != "" {
+			providers, resolvedModelName = variantProviders, variant
+		}
+	}
 
 	if len(providers) == 0 {
 		// The client asked for a model this proxy cannot route. Report it as a request
