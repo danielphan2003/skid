@@ -236,8 +236,8 @@ Known upstream failure: `TestServerResponsesWebsocketReauthorizesEachTurn` in
 `internal/api` fails on unmodified v8.0.67 too (its temp directory is still
 being written when cleanup runs), so it does not block a sync.
 
-GitHub Actions are enabled on this repository for one workflow only:
-`setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`), which runs
+GitHub Actions are enabled on this repository for two workflows only:
+`upstream-sync` (below) and `setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`), which runs
 the served `/setup.ps1` on a Windows runner under Windows PowerShell 5.1 and
 PowerShell 7 against stub CLIs, a mock skid and fake keys
 (`internal/setup/setup_powershell_test.go`; the same test runs locally with
@@ -245,4 +245,24 @@ PowerShell 7 against stub CLIs, a mock skid and fake keys
 disable <name>`). They publish Docker Hub images and releases on tag pushes,
 and two rewrite pull requests (retarget to `dev`, close on `AGENTS.md`
 changes), so never push upstream tags here and never enable one of them. After
-a rebase onto upstream, check that a workflow it adds or renames is disabled.
+a merge from upstream, check that a workflow it adds or renames is disabled;
+`upstream-sync` also disables any other active workflow on every run.
+
+### Daily sync
+
+`upstream-sync` (`.github/workflows/upstream-sync.yml`) runs every morning
+at 07:17 in Ho Chi Minh City, and on demand (`gh workflow run upstream-sync
+[-f tag=v<upstream>]`). It merges upstream's latest release into
+`sync/upstream-v<upstream>`, runs the build and the tests above, and opens a
+pull request labelled `upstream-sync`, closing any older sync still open. When
+the merge conflicts, or changes upstream's workflow files (the Actions token
+may not push those), it opens an issue with that label instead. It does
+nothing when `main` already has the release or the release already has a pull
+request or issue. The tag is fetched into `refs/upstream/`, never into
+`refs/tags/`.
+
+At 08:30 a scheduled T3 task on Daniel's server takes the open sync over: it
+merges an issue's release by hand, reviews the merge with the council,
+merges the pull request with a merge commit, tags it, then builds, rolls out
+and pins the image through the factory repository (its `docs/cliproxyapi.md`,
+"Update").
