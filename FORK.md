@@ -189,6 +189,17 @@ API differs). On top of that:
 - **Pooling.** Each key is its own credential, so several Go subscriptions pool
   like OAuth accounts do. Keys from the same workspace share one allowance, so
   only keys from different workspaces add quota.
+- **Listed as hub accounts** (`internal/api/handlers/management/auth_files_opencode_go.go`).
+  The legacy `GET /v0/management/auth-files` lists each Go key
+  as an account with provider `opencode-go`, its credential ID, its
+  `auth_index`, `runtime_only: true` and `source: "config"`, never the key.
+  `POST /v0/management/api-call` with that `auth_index` already fills in the
+  key for `$TOKEN$`, so a client that reads a hub's accounts this way, such as
+  T3 Code's usage limits, can read each key's windows from
+  `https://opencode.ai/zen/go/v1/usage` without holding a Go key itself. The
+  v8 `credentials` list leaves Go keys out, because the management panel reads
+  them from the `openai-compatibility` config and would show them twice. The
+  paginated form of the legacy list (`page`, `page_size`) leaves them out too.
 
 To go back to the generic provider, rename the entry (keep `prefix`, so model
 names don't change) and give it a `models` list again.
@@ -206,6 +217,7 @@ executor for one entry name keeps upstream edits to these lines:
 | `sdk/cliproxy/service_models.go` | add the catalog to the entry's models |
 | `sdk/cliproxy/service_lifecycle.go` | start the catalog refresh |
 | `sdk/cliproxy/auth/quota_signals.go` | record `X-Opencode-Go-*` signals for Go keys |
+| `internal/api/handlers/management/auth_files.go` | append Go keys to the legacy auth-files list |
 
 ## Updating
 
