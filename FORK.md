@@ -2,8 +2,8 @@
 
 A thin fork of [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
 It adds one routing strategy, per-client model scopes, a client setup script
-and a native OpenCode Go upstream, and keeps each in its own files, so it
-rebases onto upstream cleanly.
+and a native OpenCode Go upstream, and keeps each in its own files, so upstream
+merges into it cleanly.
 It follows the multi-account setup Theo describes in
 ["If you have a Claude sub, watch this"](https://www.youtube.com/watch?v=D8PikZ1KhUo):
 spend the quota that resets soonest, keep sessions on one account, and use
@@ -209,17 +209,32 @@ executor for one entry name keeps upstream edits to these lines:
 
 ## Updating
 
-Tag the commit you deploy before you rebase, so deployments pinned to the old
-commit can still fetch it:
+skid takes upstream by merging an upstream release tag into `main`, not by
+rebasing (Daniel, 2026-11-12). A sync lands as a pull request merged with
+**Create a merge commit**, never squash or rebase: a squash would drop
+upstream's history from `main`, and the next merge would replay every
+conflict again. Feature pull requests still squash. The fork's own commits
+stay as they are, and `git diff <upstream-tag> main` shows the whole fork.
 
 ```bash
-git tag v<upstream>-skid.<n> && git push origin v<upstream>-skid.<n>
-git fetch upstream
-git rebase upstream/main
+git fetch --no-tags upstream main
+git fetch --no-tags upstream tag v<upstream>      # never push upstream tags here
+git switch -c sync/upstream-v<upstream> origin/main
+git merge --no-ff -m "chore(upstream): merge CLIProxyAPI v<upstream>" v<upstream>
+go build ./...
 go test ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/... ./internal/setup/... ./internal/opencodego/...
 go test -run OpenCodeGo ./internal/runtime/executor/
-git push --force-with-lease origin main
 ```
+
+Fix what the merge breaks in a separate commit on the same branch, so the
+merge commit stays upstream's. Once the pull request merges, tag the commit
+you deploy, so the image's version reads from it and deployments pinned to it
+can still fetch it: `git tag v<upstream>-skid.<n> <commit> && git push origin
+v<upstream>-skid.<n>`.
+
+Known upstream failure: `TestServerResponsesWebsocketReauthorizesEachTurn` in
+`internal/api` fails on unmodified v8.0.67 too (its temp directory is still
+being written when cleanup runs), so it does not block a sync.
 
 GitHub Actions are enabled on this repository for one workflow only:
 `setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`), which runs

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
 	gin "github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
@@ -17,7 +18,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
-	"github.com/tidwall/gjson"
 )
 
 // Client keys named the way skid mints them: sk-skid-<machine>-<cli>-<hex>.
@@ -163,7 +163,7 @@ func listedIDs(t *testing.T, body []byte) map[string]bool {
 	t.Helper()
 	ids := map[string]bool{}
 	for _, field := range []string{"data", "models"} {
-		for _, entry := range gjson.GetBytes(body, field).Array() {
+		for _, entry := range ojson.GetBytes(body, field).Array() {
 			for _, key := range []string{"id", "slug", "name"} {
 				if id := entry.Get(key).String(); id != "" {
 					ids[strings.TrimPrefix(id, "models/")] = true
@@ -221,7 +221,7 @@ func TestModelScopeListings(t *testing.T) {
 					}
 				}
 				if format.name == "anthropic" && len(want) > 0 {
-					if first := gjson.Get(rr.Body.String(), "first_id").String(); !ids[first] {
+					if first := ojson.Get(rr.Body.String(), "first_id").String(); !ids[first] {
 						t.Errorf("first_id %q is not in the filtered list", first)
 					}
 				}
@@ -442,8 +442,8 @@ func TestModelScopeResponsesWebsocket(t *testing.T) {
 			}
 			got := calls.take()
 			if tc.wantProvider == "" {
-				if gjson.GetBytes(payload, "type").String() != "error" || gjson.GetBytes(payload, "status").Int() != http.StatusNotFound ||
-					gjson.GetBytes(payload, "error.code").String() != "model_not_found" || len(got) != 0 {
+				if ojson.GetBytes(payload, "type").String() != "error" || ojson.GetBytes(payload, "status").Int() != http.StatusNotFound ||
+					ojson.GetBytes(payload, "error.code").String() != "model_not_found" || len(got) != 0 {
 					t.Fatalf("payload=%s providers=%v, want OpenAI's model_not_found error event and no upstream call", payload, got)
 				}
 				return
@@ -485,7 +485,7 @@ func assertScopeRefusal(t *testing.T, api string, openCodeGo bool, model string,
 		t.Fatalf("status=%d body=%s, want %d", rr.Code, body, wantStatus)
 	}
 	for path, want := range checks {
-		if got := gjson.Get(body, path).String(); got != want {
+		if got := ojson.Get(body, path).String(); got != want {
 			t.Fatalf("%s = %q, want %q; body=%s", path, got, want, body)
 		}
 	}

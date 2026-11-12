@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
 	gin "github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
 	proxyconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
-	"github.com/tidwall/gjson"
 )
 
 // Headers captured from the real CLIs on 2026-11-07 (Codex's model list on
@@ -168,7 +168,7 @@ func TestModelScopeByClientHeaders(t *testing.T) {
 			}
 			got := calls.take()
 			if wantProvider == "" {
-				if gjson.GetBytes(payload, "error.code").String() != "model_not_found" || len(got) != 0 {
+				if ojson.GetBytes(payload, "error.code").String() != "model_not_found" || len(got) != 0 {
 					t.Fatalf("%s: payload=%s providers=%v, want model_not_found and no upstream call", model, payload, got)
 				}
 				continue
