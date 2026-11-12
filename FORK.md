@@ -214,6 +214,16 @@ API differs). On top of that:
   v8 `credentials` list leaves Go keys out, because the management panel reads
   them from the `openai-compatibility` config and would show them twice. The
   paginated form of the legacy list (`page`, `page_size`) leaves them out too.
+  An `api-call` with a Go key only reaches the entry's own host; any other URL
+  is refused, so the key never leaves for another service.
+- **Shown as Grok in T3, for now** (`internal/api/handlers/management/api_call_opencode_go.go`).
+  T3 reads only `codex`, `claude`, `xai` and `antigravity` accounts from a hub.
+  With `SKID_T3_OPENCODE_GO_AS_XAI=1` in skid's environment, the legacy list
+  also lists each Go key as an `xai` account (ID `<key ID>:xai`, email
+  "OpenCode Go", then "OpenCode Go 2"), and the Grok usage request T3 makes for
+  it (`https://cli-chat-proxy.grok.com/v1/billing`) is answered from Go's usage
+  endpoint in Grok's shape, which holds one window: Go's weekly one. T3 then
+  shows it under Grok. Unset it once T3 reads `opencode-go`, or Go shows twice.
 
 To go back to the generic provider, rename the entry (keep `prefix`, so model
 names don't change) and give it a `models` list again.
@@ -232,6 +242,7 @@ executor for one entry name keeps upstream edits to these lines:
 | `sdk/cliproxy/service_lifecycle.go` | start the catalog refresh |
 | `sdk/cliproxy/auth/quota_signals.go` | record `X-Opencode-Go-*` signals for Go keys |
 | `internal/api/handlers/management/auth_files.go` | append Go keys to the legacy auth-files list |
+| `internal/api/handlers/management/api_tools.go` | hand Go keys' api-calls to the Go handler |
 
 ## Updating
 

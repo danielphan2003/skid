@@ -1,6 +1,7 @@
 package management
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +62,30 @@ func opencodeGoAuthFileEntries(auths []*coreauth.Auth, name, authIndex string, v
 			entry["cooldowns"] = coreauth.CooldownSnapshotForAuth(auth, now)
 		}
 		entries = append(entries, entry)
+		if openCodeGoAsXAI() {
+			entries = append(entries, opencodeGoAsXAIEntry(entry, len(entries)))
+		}
 	}
 	return entries
+}
+
+// opencodeGoAsXAIEntry is the same key listed as an xai account for T3 Code
+// (see openCodeGoAsXAIEnv). T3 shows an xai account under Grok, named by its
+// email, so the email names the key: "OpenCode Go", then "OpenCode Go 2".
+func opencodeGoAsXAIEntry(entry gin.H, count int) gin.H {
+	alias := make(gin.H, len(entry)+1)
+	for key, value := range entry {
+		alias[key] = value
+	}
+	ordinal := (count + 1) / 2
+	email := "OpenCode Go"
+	if ordinal > 1 {
+		email += " " + strconv.Itoa(ordinal)
+	}
+	alias["id"] = entry["id"].(string) + ":xai"
+	alias["name"] = alias["id"]
+	alias["type"] = "xai"
+	alias["provider"] = "xai"
+	alias["email"] = email
+	return alias
 }
