@@ -16,7 +16,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
-	"github.com/tidwall/gjson"
+	"github.com/MoeForge/moego/ojson"
 )
 
 func openCodeGoTestConfig(baseURL string) *config.Config {
@@ -129,7 +129,7 @@ func TestOpenCodeGoModelsComeFromCatalog(t *testing.T) {
 	}
 	body := []byte(`{"model":"beam-free","reasoning_effort":"xhigh"}`)
 	out, errApply := thinking.ApplyThinkingWithModelInfo(body, body, "beam-free", "openai", "openai", opencodego.ProviderKey, beam)
-	if errApply != nil || gjson.GetBytes(out, "reasoning_effort").String() != "xhigh" {
+	if errApply != nil || ojson.GetBytes(out, "reasoning_effort").String() != "xhigh" {
 		t.Fatalf("xhigh on beam-free gave %s (%v)", out, errApply)
 	}
 	if !registry.ClientSupportsModel(orAuth.ID, "kimi-k3") || registry.ClientSupportsModel(orAuth.ID, "glm-5.3-flash") || registry.ClientSupportsModel(orAuth.ID, "openrouter/glm-5.3-flash") {

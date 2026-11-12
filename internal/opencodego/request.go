@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/httptransport"
-	"github.com/tidwall/gjson"
 )
 
 // WithSession makes every upstream request sent with ctx carry sessionID in
@@ -42,7 +42,7 @@ func (t sessionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // an exhausted usage window, {"type":"error","error":{"type":"GoUsageLimitError",…}},
 // rather than another 429 such as a throttle.
 func IsUsageLimitRefusal(err error) bool {
-	return err != nil && gjson.Get(err.Error(), "error.type").String() == "GoUsageLimitError"
+	return err != nil && ojson.Get(err.Error(), "error.type").String() == "GoUsageLimitError"
 }
 
 // LimitError refuses a paid model on a credential whose usage window is

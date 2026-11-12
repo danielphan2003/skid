@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -20,8 +21,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // requestModelScope returns the model scope of the request behind ctx, picked
@@ -134,9 +133,9 @@ func modelScopeRefusal(scope *internalconfig.APIKeyModelScope, entryProtocol, mo
 	status, body := http.StatusNotFound, ""
 	switch entryProtocol {
 	case constant.Claude:
-		body, _ = sjson.Set(`{"type":"error","error":{"type":"not_found_error"}}`, "error.message", "model: "+model)
+		body, _ = ojson.Set(`{"type":"error","error":{"type":"not_found_error"}}`, "error.message", "model: "+model)
 	case constant.Gemini, constant.GeminiInteractions, constant.Interactions:
-		body, _ = sjson.Set(`{"error":{"code":404,"status":"NOT_FOUND"}}`, "error.message",
+		body, _ = ojson.Set(`{"error":{"code":404,"status":"NOT_FOUND"}}`, "error.message",
 			fmt.Sprintf("models/%s is not found for API version v1beta, or is not supported for generateContent. Call ListModels to see the list of available models and their supported methods.", model))
 	default:
 		if scopeTargetsOpenCodeGo(scope) {
@@ -144,7 +143,7 @@ func modelScopeRefusal(scope *internalconfig.APIKeyModelScope, entryProtocol, mo
 			body = `{"error":{"type":"server_error","message":"Upstream request failed: Model is unavailable."}}`
 			break
 		}
-		body, _ = sjson.Set(`{"error":{"type":"invalid_request_error","param":null,"code":"model_not_found"}}`, "error.message",
+		body, _ = ojson.Set(`{"error":{"type":"invalid_request_error","param":null,"code":"model_not_found"}}`, "error.message",
 			fmt.Sprintf("The model `%s` does not exist or you do not have access to it.", model))
 	}
 	return &interfaces.ErrorMessage{StatusCode: status, Error: &scopeRefusalError{body: body}}
@@ -182,7 +181,7 @@ func (h *BaseAPIHandler) filterModelListForRequest(c *gin.Context, body []byte) 
 		return body
 	}
 	for _, field := range []string{"data", "models"} {
-		list := gjson.GetBytes(body, field)
+		list := ojson.GetBytes(body, field)
 		if !list.IsArray() {
 			continue
 		}
@@ -200,16 +199,16 @@ func (h *BaseAPIHandler) filterModelListForRequest(c *gin.Context, body []byte) 
 			}
 		}
 		for i := len(drop) - 1; i >= 0; i-- {
-			if updated, errDelete := sjson.DeleteBytes(body, fmt.Sprintf("%s.%d", field, drop[i])); errDelete == nil {
+			if updated, errDelete := ojson.DeleteBytes(body, fmt.Sprintf("%s.%d", field, drop[i])); errDelete == nil {
 				body = updated
 			}
 		}
 	}
 	// Keep the Anthropic envelope's cursor fields consistent with the filtered list.
-	if gjson.GetBytes(body, "first_id").Exists() || gjson.GetBytes(body, "last_id").Exists() {
-		last := gjson.GetBytes(body, "data.#").Int() - 1
+	if ojson.GetBytes(body, "first_id").Exists() || ojson.GetBytes(body, "last_id").Exists() {
+		last := ojson.GetBytes(body, "data.#").Int() - 1
 		for field, path := range map[string]string{"first_id": "data.0.id", "last_id": fmt.Sprintf("data.%d.id", last)} {
-			if updated, errSet := sjson.SetBytes(body, field, gjson.GetBytes(body, path).String()); errSet == nil {
+			if updated, errSet := ojson.SetBytes(body, field, ojson.GetBytes(body, path).String()); errSet == nil {
 				body = updated
 			}
 		}
