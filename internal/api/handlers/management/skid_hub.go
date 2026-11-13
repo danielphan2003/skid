@@ -223,7 +223,7 @@ func (h *Handler) hubAuthFiles(c *gin.Context, grant skidusers.Grant) {
 				files = append(files, entry)
 			}
 		}
-		if openCodeGoAsXAI() && skidusers.ProviderAllowed(OpenCodeGoAuthFileProvider, h.hubScopes(grant)...) {
+		if openCodeGoAsXAI() && skidusers.ProviderAllowed(opencodego.ProviderKey, h.hubScopes(grant)...) {
 			for _, entry := range opencodeGoAuthFileEntries(auths, "", "", false, false, time.Now()) {
 				if entry["provider"] == "xai" {
 					files = append(files, trimHubEntry(entry))
@@ -342,7 +342,7 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 	if openCodeGoAsXAI() {
 		if goAuth, window, ok := h.openCodeGoXAIAuth(index); ok {
 			if method != http.MethodGet || !isGrokUsage(target) || goAuth.Disabled ||
-				!skidusers.ProviderAllowed(OpenCodeGoAuthFileProvider, h.hubScopes(grant)...) {
+				!skidusers.ProviderAllowed(opencodego.ProviderKey, h.hubScopes(grant)...) {
 				c.JSON(http.StatusForbidden, gin.H{"error": "that request is not a usage request"})
 				return
 			}
