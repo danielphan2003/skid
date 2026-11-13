@@ -30,6 +30,34 @@ type APIKeyModelScope struct {
 	ExcludedProviders []string `yaml:"excluded-providers,omitempty" json:"excluded-providers,omitempty"`
 	// ExcludedModels removes model IDs matching one of the patterns.
 	ExcludedModels []string `yaml:"excluded-models,omitempty" json:"excluded-models,omitempty"`
+
+	// also lists further scopes a model must pass too: a skid user's ceiling
+	// and their key's own scope (internal/skidusers).
+	also []*APIKeyModelScope
+}
+
+// And returns a new scope that allows a model only when s and every non-nil
+// other scope allow it. A nil s allows every model. s is not changed.
+func (s *APIKeyModelScope) And(others ...*APIKeyModelScope) *APIKeyModelScope {
+	out := &APIKeyModelScope{}
+	if s != nil {
+		*out = *s
+		out.also = append([]*APIKeyModelScope(nil), s.also...)
+	}
+	for _, o := range others {
+		if o != nil {
+			out.also = append(out.also, o)
+		}
+	}
+	return out
+}
+
+// Also returns the further scopes a model must pass (see And).
+func (s *APIKeyModelScope) Also() []*APIKeyModelScope {
+	if s == nil {
+		return nil
+	}
+	return s.also
 }
 
 // ModelScopeForKey returns the first scope that applies to a request made with
@@ -90,8 +118,15 @@ func (s *APIKeyModelScope) Allows(provider, ownedBy, model string) bool {
 	if len(s.Models) > 0 && !matchAnyScopePattern(s.Models, true, model) {
 		return false
 	}
-	return !matchAnyScopePattern(s.ExcludedProviders, true, provider, ownedBy) &&
-		!matchAnyScopePattern(s.ExcludedModels, true, model)
+	if matchAnyScopePattern(s.ExcludedProviders, true, provider, ownedBy) || matchAnyScopePattern(s.ExcludedModels, true, model) {
+		return false
+	}
+	for _, o := range s.also {
+		if !o.Allows(provider, ownedBy, model) {
+			return false
+		}
+	}
+	return true
 }
 
 func matchAnyScopePattern(patterns []string, foldCase bool, values ...string) bool {
