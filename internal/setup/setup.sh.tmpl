@@ -289,8 +289,8 @@ if not current(config.get("apiKey"), f"provider-config-{b64(name)}-{b64('antigra
 def base_url(v):
     return isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL"
 env = inst.get("environment") if isinstance(inst.get("environment"), list) else []
-current = [v for v in env if base_url(v)]
-if not (len(current) == 1 and current[0].get("value") == url and current[0].get("sensitive") is False):
+base_urls = [v for v in env if base_url(v)]
+if not (len(base_urls) == 1 and base_urls[0].get("value") == url and base_urls[0].get("sensitive") is False):
     inst["environment"] = [v for v in env if not base_url(v)] + [{"name": "GOOGLE_GEMINI_BASE_URL", "value": url, "sensitive": False}]
 if json.dumps(inst, sort_keys=True) != before:
     changed = True

@@ -162,8 +162,9 @@ key works there in place of the management key:
   quota request carries the account's own project, redirects are not followed,
   and only the status and body come back. Answers are cached for a minute.
 - Every other management route, `reset-quota` included, answers 403 to a user
-  key, and an unknown `sk-skid-` key or session answers 401 without counting
-  toward the management login ban.
+  key. Any other client credential (a disabled or deleted user key, a session,
+  a key in `config.yaml`) answers 401 without counting toward the management
+  login ban, so the management key must differ from every client key.
 
 Only OAuth logins are listed or read: an API key account's key is never sent
 to a usage host. The one exception is OpenCode Go under
