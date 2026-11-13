@@ -28,6 +28,7 @@ func opencodeGoAuthFileEntries(auths []*coreauth.Auth, name, authIndex string, v
 		return nil
 	}
 	var entries []gin.H
+	keys := 0
 	for _, auth := range auths {
 		if auth == nil || !opencodego.IsProvider(auth.Provider) || isRuntimeOnlyAuth(auth) {
 			continue
@@ -62,30 +63,35 @@ func opencodeGoAuthFileEntries(auths []*coreauth.Auth, name, authIndex string, v
 			entry["cooldowns"] = coreauth.CooldownSnapshotForAuth(auth, now)
 		}
 		entries = append(entries, entry)
+		keys++
 		if openCodeGoAsXAI() {
-			entries = append(entries, opencodeGoAsXAIEntry(entry, len(entries)))
+			for _, window := range openCodeGoXAIWindows {
+				entries = append(entries, opencodeGoAsXAIEntry(entry, keys, window))
+			}
 		}
 	}
 	return entries
 }
 
-// opencodeGoAsXAIEntry is the same key listed as an xai account for T3 Code
-// (see openCodeGoAsXAIEnv). T3 shows an xai account under Grok, named by its
-// email, so the email names the key: "OpenCode Go", then "OpenCode Go 2".
-func opencodeGoAsXAIEntry(entry gin.H, count int) gin.H {
+// opencodeGoAsXAIEntry is the same key listed as an xai account for one of its
+// usage windows, for T3 Code (see openCodeGoAsXAIEnv). T3 shows one window per
+// xai account, under Grok, named by its email, so the email names the key and
+// the window: "OpenCode Go 5h", then "OpenCode Go 2 5h" for the second key.
+// The auth index is the key's own plus the window, which api-call maps back.
+func opencodeGoAsXAIEntry(entry gin.H, ordinal int, window openCodeGoXAIWindow) gin.H {
 	alias := make(gin.H, len(entry)+1)
 	for key, value := range entry {
 		alias[key] = value
 	}
-	ordinal := (count + 1) / 2
 	email := "OpenCode Go"
 	if ordinal > 1 {
 		email += " " + strconv.Itoa(ordinal)
 	}
-	alias["id"] = entry["id"].(string) + ":xai"
+	alias["id"] = entry["id"].(string) + ":xai:" + window.name
 	alias["name"] = alias["id"]
+	alias["auth_index"] = entry["auth_index"].(string) + openCodeGoXAIIndexSeparator + window.name
 	alias["type"] = "xai"
 	alias["provider"] = "xai"
-	alias["email"] = email
+	alias["email"] = email + " " + window.label
 	return alias
 }
