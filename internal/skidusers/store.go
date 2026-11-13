@@ -270,9 +270,8 @@ func Hash(secret string) string {
 
 func randomHex(n int) string {
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic(fmt.Sprintf("skid users: crypto/rand: %v", err))
-	}
+	// crypto/rand.Read never fails (Go 1.24+).
+	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 

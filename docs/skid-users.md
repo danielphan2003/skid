@@ -65,7 +65,8 @@ seconds. If `skid-users.json` cannot be read, user keys are refused and skid
 does not fall back to letting requests in.
 
 With no user and no key in `config.yaml`'s `api-keys`, skid lets every request
-in, as upstream does. Once a user exists, a request needs a key.
+in, as upstream does. Once a user exists, or a user key was ever deleted, a
+request needs a key.
 
 skid stores keys only as hashes, but a request's key still reaches usage
 plugins as upstream passes it (`Record.APIKey`), as for keys in `config.yaml`.
