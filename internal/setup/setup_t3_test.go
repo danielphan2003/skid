@@ -241,3 +241,27 @@ func TestSetupStopsOnAnUnparseableT3Settings(t *testing.T) {
 		sameValue(t, "files after the failed run", m.snapshot(t), before)
 	})
 }
+
+func TestSetupLabelsTheKeyWithTheMachine(t *testing.T) {
+	kinds := map[string]bool{"": true, "server": true, "cloud": true, "linux": true, "desktop": true, "laptop": true, "mac-mini": true, "mac-studio": true}
+	eachRunner(t, func(t *testing.T, r setupRunner) {
+		m := newMachine(t, allTools...)
+		out, err := r.run(t, m, psKey)
+		if err != nil {
+			t.Fatalf("setup failed: %v\n%s", err, out)
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if len(m.machines) != 1 {
+			t.Fatalf("machine reports = %v", m.machines)
+		}
+		label, _ := m.machines[0]["label"].(string)
+		kind, _ := m.machines[0]["kind"].(string)
+		if label == "" || len(label) > 80 || !kinds[kind] {
+			t.Fatalf("machine report = %v", m.machines[0])
+		}
+		if !strings.Contains(out, "Machine:     "+label) {
+			t.Errorf("setup did not show the machine label:\n%s", out)
+		}
+	})
+}

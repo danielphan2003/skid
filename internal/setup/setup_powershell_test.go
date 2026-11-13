@@ -123,6 +123,8 @@ type machine struct {
 	// hubRefuses makes the mock usage hub refuse psKey, as skid does for a key
 	// no user owns.
 	hubRefuses bool
+	// machines are the machine reports the mock skid received.
+	machines []map[string]any
 
 	mu   sync.Mutex
 	seen []request
@@ -197,6 +199,21 @@ func newMachine(t *testing.T, tools ...string) *machine {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"files": []gin.H{}})
+	})
+	engine.PUT("/v1/skid/key/machine", func(c *gin.Context) {
+		if c.GetHeader("Authorization") != "Bearer "+psKey {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid key"})
+			return
+		}
+		var report map[string]any
+		if err := c.ShouldBindJSON(&report); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+			return
+		}
+		m.mu.Lock()
+		m.machines = append(m.machines, report)
+		m.mu.Unlock()
+		c.Status(http.StatusNoContent)
 	})
 	m.server = httptest.NewServer(engine)
 	t.Cleanup(m.server.Close)
