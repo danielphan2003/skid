@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	"net"
 	"net/http"
 	"os"
@@ -420,6 +421,8 @@ func (s *Server) Start() error {
 //   - error: An error if the server fails to stop
 func (s *Server) Stop(ctx context.Context) error {
 	log.Debug("Stopping API server...")
+	// skid: save user key usage and sessions (internal/skidusers, FORK.md).
+	defer skidusers.Default().Flush()
 
 	if s.keepAliveEnabled {
 		select {

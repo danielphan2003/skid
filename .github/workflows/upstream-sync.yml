@@ -112,7 +112,7 @@ jobs:
           {
             go build ./... &&
               go test -skip "$KNOWN_UPSTREAM_FAILURES" ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... \
-                ./internal/config/... ./internal/setup/... ./internal/opencodego/... &&
+                ./internal/config/... ./internal/setup/... ./internal/skidusers/... ./internal/opencodego/... &&
               go test -run OpenCodeGo ./internal/runtime/executor/
           } >test.log 2>&1
           rc=$?
