@@ -82,12 +82,41 @@ type accessProvider struct{}
 
 func (accessProvider) Identifier() string { return AccessProviderType }
 
-// unscopedRoutes skip model scopes and quotas (they call Codex credentials
-// without naming a model), so user keys never reach them.
-func unscopedRoute(path string) bool {
-	path = strings.TrimRight(path, "/")
-	return strings.HasPrefix(path, "/v1/realtime") || path == "/v1/live" || strings.HasPrefix(path, "/v1/live/") ||
-		strings.HasSuffix(path, "/alpha/search")
+// userRoutes are the only client routes a user key may use: each one runs a
+// model request through the choke points that apply the user's and key's
+// scope and quota (sdk/api/handlers/model_scope.go), or lists models through
+// the scope. Every other route, including any a later upstream merge adds, is
+// denied to user keys: the Codex realtime, live and alpha-search routes, the
+// AI Studio websocket gateway (/v1/ws, where a key would attach as an upstream
+// provider), and video retrieval by ID.
+var userRoutes = map[string][]string{
+	http.MethodGet: {
+		"/v1/models", "/v1/models/*", "/v1/responses", "/backend-api/codex/responses",
+		"/v1beta/models", "/v1beta/models/*",
+	},
+	http.MethodPost: {
+		"/v1/chat/completions", "/v1/completions", "/v1/images/generations", "/v1/images/edits",
+		"/v1/videos", "/v1/videos/generations", "/v1/videos/edits", "/v1/videos/extensions",
+		"/v1/audio/speech", "/v1/tts", "/v1/messages", "/v1/messages/count_tokens",
+		"/v1/responses", "/v1/responses/compact", "/openai/v1/videos",
+		"/backend-api/codex/responses", "/backend-api/codex/responses/compact",
+		"/v1beta/models/*", "/v1beta/interactions",
+	},
+}
+
+// UserRouteAllowed reports whether a user key may use method and path.
+func UserRouteAllowed(method, path string) bool {
+	path = "/" + strings.Trim(path, "/")
+	for _, pattern := range userRoutes[method] {
+		if prefix, wildcard := strings.CutSuffix(pattern, "/*"); wildcard {
+			if strings.HasPrefix(path, prefix+"/") && len(path) > len(prefix)+1 {
+				return true
+			}
+		} else if path == pattern {
+			return true
+		}
+	}
+	return false
 }
 
 // Authenticate accepts an enabled user key. A disabled or deleted user key is
@@ -112,7 +141,7 @@ func (accessProvider) Authenticate(_ context.Context, r *http.Request) (*sdkacce
 		switch {
 		case refused:
 			return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "API key disabled", StatusCode: http.StatusForbidden}
-		case ok && r.URL != nil && unscopedRoute(r.URL.Path):
+		case ok && (r.URL == nil || !UserRouteAllowed(r.Method, r.URL.Path)):
 			return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "this route is not available to user keys", StatusCode: http.StatusForbidden}
 		case ok:
 			return &sdkaccess.Result{Provider: AccessProviderType, Principal: c.value, Metadata: map[string]string{"source": c.source}}, nil

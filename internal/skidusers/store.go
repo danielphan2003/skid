@@ -35,6 +35,7 @@ const (
 	usersFile      = "skid-users.json"
 	sessionTTL     = 30 * 24 * time.Hour
 	magicLinkTTL   = 15 * time.Minute
+	maxKeysPerUser = 50
 	maxNameLength  = 80
 	maxLabelLength = 80
 )
@@ -136,7 +137,6 @@ type Store struct {
 	tombstones map[string]bool
 	sessions   map[string]*session
 	magic      map[string]magicToken
-	dirty      bool // sessions changed in memory since the last save
 
 	usage *usageBook
 }
@@ -205,7 +205,6 @@ func (s *Store) saveLocked() error {
 	if err = writeFileAtomic(filepath.Join(s.dir, usersFile), raw); err != nil {
 		return fmt.Errorf("skid users: save: %w", err)
 	}
-	s.dirty = false
 	return nil
 }
 
@@ -529,6 +528,9 @@ func (s *Store) addKey(userID, plain string, p KeyPatch) (Key, error) {
 	if ui < 0 {
 		return Key{}, ErrNotFound
 	}
+	if len(s.data.Users[ui].Keys) >= maxKeysPerUser {
+		return Key{}, fmt.Errorf("%w: a user has at most %d keys", ErrInvalid, maxKeysPerUser)
+	}
 	h := Hash(plain)
 	if _, exists := s.byHash[h]; exists || s.tombstones[h] {
 		return Key{}, fmt.Errorf("%w: that key is already a user's key or was deleted", ErrConflict)
@@ -696,14 +698,15 @@ func (s *Store) Redeem(token string) (string, User, error) {
 	return plain, copyUser(s.data.Users[ui]), nil
 }
 
-// SessionUser returns the user of a live session and extends it.
+// SessionUser returns the user of a live session. A session lasts 30 days
+// from sign-in.
 func (s *Store) SessionUser(token string) (User, bool) {
 	if !strings.HasPrefix(token, SessionPrefix) {
 		return User{}, false
 	}
 	h := Hash(token)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	sess, found := s.sessions[h]
 	now := s.now()
 	if !found || subtle.ConstantTimeCompare([]byte(sess.Hash), []byte(h)) != 1 || !sess.Expires.After(now) {
@@ -712,11 +715,6 @@ func (s *Store) SessionUser(token string) (User, bool) {
 	ui := s.userIndexLocked(sess.UserID)
 	if ui < 0 || s.data.Users[ui].Disabled {
 		return User{}, false
-	}
-	// Sliding expiry, kept in memory and saved by the next flush.
-	if sess.Expires.Sub(now) < sessionTTL-time.Hour {
-		sess.Expires = now.Add(sessionTTL)
-		s.dirty = true
 	}
 	return copyUser(s.data.Users[ui]), true
 }
@@ -739,17 +737,10 @@ func (s *Store) dropSessionsLocked(userID string) {
 	s.reindexLocked()
 }
 
-// Flush saves in-memory session expiry and usage.
+// Flush saves usage. Users, keys and sessions are saved as they change.
 func (s *Store) Flush() {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	if s.dirty {
-		if err := s.saveLocked(); err != nil {
-			log.WithError(err).Warn("skid users: flush sessions")
-		}
-	}
-	s.mu.Unlock()
 	s.usage.flush()
 }

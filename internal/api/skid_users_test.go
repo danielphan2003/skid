@@ -164,3 +164,51 @@ func TestSkidUserDeletedKeyIsRefusedEvenFromConfig(t *testing.T) {
 		t.Fatalf("other config keys keep working: %d", rr.Code)
 	}
 }
+
+// User keys reach only the routes that apply their scope and quota. A route
+// an upstream merge adds is refused until it is reviewed and allowed.
+func TestSkidUserKeysOnlyReachScopedRoutes(t *testing.T) {
+	store := useSkidStore(t)
+	server, _ := newModelScopeServer(t)
+	server.AttachWebsocketRoute("/v1/ws", http.NotFoundHandler())
+	server.wsAuthEnabled.Store(true)
+	_, _, secret := skidUserKey(t, store, "a@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{})
+
+	client := func(path string) bool {
+		for _, prefix := range []string{"/v1/", "/v1beta/", "/openai/", "/backend-api/", "/api/"} {
+			if strings.HasPrefix(path, prefix) {
+				return !strings.HasPrefix(path, "/v1/skid/")
+			}
+		}
+		return false
+	}
+	concrete := func(path string) string {
+		parts := strings.Split(path, "/")
+		for i, part := range parts {
+			if strings.HasPrefix(part, ":") || strings.HasPrefix(part, "*") {
+				parts[i] = "x"
+			}
+		}
+		return strings.Join(parts, "/")
+	}
+	seen := map[string]bool{}
+	for _, route := range server.engine.Routes() {
+		if !client(route.Path) {
+			continue
+		}
+		seen[route.Method+" "+route.Path] = true
+		path := concrete(route.Path)
+		allowed := skidusers.UserRouteAllowed(route.Method, path)
+		rr := serveScoped(server, route.Method, path, secret, `{}`, nil)
+		refused := rr.Code == http.StatusForbidden && strings.Contains(rr.Body.String(), "not available to user keys")
+		if allowed == refused {
+			t.Errorf("%s %s: allowed=%v, status %d %s", route.Method, route.Path, allowed, rr.Code, rr.Body.String())
+		}
+	}
+	for _, want := range []string{"GET /v1/models", "POST /v1/chat/completions", "POST /v1/messages", "POST /v1/responses",
+		"GET /v1/responses", "POST /v1beta/models/*action", "POST /backend-api/codex/responses", "GET /v1/ws", "POST /v1/realtime/client_secrets"} {
+		if !seen[want] {
+			t.Errorf("route %s is gone; review the user key allow-list", want)
+		}
+	}
+}

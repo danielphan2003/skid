@@ -77,11 +77,14 @@ func hubTestRouter(t *testing.T) (*gin.Engine, string, *hubRecorder, *skidusers.
 	manager := coreauth.NewManager(nil, nil, nil)
 	expires := time.Now().Add(time.Hour).Format(time.RFC3339)
 	registerAuthForLookupTest(t, manager, &coreauth.Auth{ID: "hub-claude", Provider: "claude", Status: coreauth.StatusActive,
-		Attributes: map[string]string{"path": "/nonexistent/hub-claude.json"},
+		Attributes: map[string]string{"path": "/nonexistent/hub-claude.json", coreauth.AttributeAuthKind: coreauth.AuthKindOAuth},
 		Metadata:   map[string]any{"access_token": hubClaudeToken, "email": "claude@example.com"}})
 	registerAuthForLookupTest(t, manager, &coreauth.Auth{ID: "hub-antigravity", Provider: "antigravity", Status: coreauth.StatusActive,
-		Attributes: map[string]string{"path": "/nonexistent/hub-antigravity.json"},
+		Attributes: map[string]string{"path": "/nonexistent/hub-antigravity.json", coreauth.AttributeAuthKind: coreauth.AuthKindOAuth},
 		Metadata:   map[string]any{"access_token": hubAGToken, "expired": expires, "project_id": hubAGProject, "email": "ag@example.com"}})
+	// An Antigravity API key account: never listed, never reachable.
+	registerAuthForLookupTest(t, manager, &coreauth.Auth{ID: "hub-ag-apikey", Provider: "antigravity", Status: coreauth.StatusActive,
+		Attributes: map[string]string{"path": "/nonexistent/hub-ag-apikey.json", coreauth.AttributeAuthKind: coreauth.AuthKindAPIKey, "api_key": "AIza-hub-test-api-key"}})
 	reg := registry.GetGlobalRegistry()
 	reg.RegisterClient("hub-claude", "claude", []*registry.ModelInfo{{ID: "claude-hub-test", OwnedBy: "anthropic"}})
 	reg.RegisterClient("hub-antigravity", "antigravity", []*registry.ModelInfo{{ID: "gemini-hub-test", OwnedBy: "antigravity"}})
@@ -237,7 +240,7 @@ func TestHubBuildsTheUsageRequestItself(t *testing.T) {
 		{"plain http", apiCallBody(agIndex, http.MethodGet, "http://www.googleapis.com/oauth2/v2/userinfo", nil, "")},
 		{"another method", apiCallBody(agIndex, http.MethodDelete, hubGoogleProfile, nil, "")},
 		{"an out-of-scope account", apiCallBody("hub-claude-index-guess", http.MethodGet, hubClaudeUsage, nil, "")},
-		{"another key's limit", apiCallBody("skid-quota:k_someoneelse:daily", http.MethodGet, grokUsageURL, nil, "")},
+		{"a limit at another URL", apiCallBody("skid-quota:daily", http.MethodGet, hubClaudeUsage, nil, "")},
 	}
 	for _, tc := range refused {
 		count := recorder.count()
@@ -256,6 +259,21 @@ func TestHubBuildsTheUsageRequestItself(t *testing.T) {
 	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(claudeIndex, http.MethodGet, hubClaudeUsage, nil, ""))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("out-of-scope Claude account: %d %s", rec.Code, rec.Body.String())
+	}
+	// An in-scope API key account is never reachable: its key stays put.
+	var apiKeyIndex string
+	for _, f := range hubFiles(t, router, hubAdminKey) {
+		if f["id"] == "hub-ag-apikey" {
+			apiKeyIndex = f["auth_index"].(string)
+		}
+	}
+	if apiKeyIndex == "" {
+		t.Fatal("the admin list lacks the API key account")
+	}
+	count := recorder.count()
+	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(apiKeyIndex, http.MethodGet, hubGoogleProfile, nil, ""))
+	if rec.Code != http.StatusForbidden || recorder.count() != count {
+		t.Fatalf("API key account: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret,
 		`{"auth_index":"`+agIndex+`","method":"GET","url":"`+hubGoogleProfile+`","proxy_url":"http://evil.example.com:8080"}`)

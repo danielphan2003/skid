@@ -42,6 +42,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -88,7 +89,13 @@ type hubCacheEntry struct {
 	body    string
 }
 
+type hubAnswer struct {
+	status int
+	body   string
+}
+
 var (
+	hubFlight  singleflight.Group
 	hubCacheMu sync.Mutex
 	hubCache   = map[string]hubCacheEntry{}
 	// hubTestTransport replaces the outbound transport in tests.
@@ -159,7 +166,9 @@ func hubProvider(auth *coreauth.Auth) string {
 // api-call admit accounts by this one test.
 func (h *Handler) hubAccount(auth *coreauth.Auth, grant skidusers.Grant) gin.H {
 	p := hubProvider(auth)
-	if p == "" || auth.Disabled || auth.Status == coreauth.StatusDisabled ||
+	// OAuth logins only: an API key account's key must never be sent to a
+	// first-party usage host it was not made for.
+	if p == "" || auth.Disabled || auth.Status == coreauth.StatusDisabled || auth.AuthKind() != coreauth.AuthKindOAuth ||
 		!skidusers.ProviderAllowed(p, grant.UserScope, grant.KeyScope) {
 		return nil
 	}
@@ -189,8 +198,8 @@ func (h *Handler) hubAuthFiles(c *gin.Context, grant skidusers.Grant) {
 	}
 	for _, w := range hubQuotaWindows(grant) {
 		files = append(files, gin.H{
-			"id":         hubQuotaIndexPrefix + grant.KeyID + ":" + string(w.Window),
-			"auth_index": hubQuotaIndexPrefix + grant.KeyID + ":" + string(w.Window),
+			"id":         hubQuotaIndexPrefix + string(w.Window),
+			"auth_index": hubQuotaIndexPrefix + string(w.Window),
 			"provider":   "xai",
 			"email":      "skid " + string(w.Window) + " limit",
 			"disabled":   false,
@@ -278,10 +287,9 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 	}
 	index := strings.TrimSpace(body.AuthIndex)
 
-	// The key's own quota windows, in Grok's usage shape.
-	if rest, ok := strings.CutPrefix(index, hubQuotaIndexPrefix); ok {
-		keyID, window, _ := strings.Cut(rest, ":")
-		if keyID != grant.KeyID || method != http.MethodGet || !isGrokUsage(target) {
+	// The calling key's own quota windows, in Grok's usage shape.
+	if window, ok := strings.CutPrefix(index, hubQuotaIndexPrefix); ok {
+		if method != http.MethodGet || !isGrokUsage(target) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "that request is not a usage request"})
 			return
 		}
@@ -348,25 +356,31 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 		c.JSON(http.StatusOK, apiCallResponse{StatusCode: status, Body: cached})
 		return
 	}
-
-	token, errToken := h.resolveTokenForAuth(c.Request.Context(), auth, "")
-	if errToken != nil || token == "" {
-		c.JSON(http.StatusOK, apiCallResponse{StatusCode: http.StatusBadGateway, Body: `{"error":"the account's token is unavailable"}`})
-		return
-	}
-	header.Set("Authorization", "Bearer "+token)
-
-	status, respBody, errDo := h.hubDo(c.Request.Context(), auth, method, target, header, payload)
+	// Several users' polls of one account share one upstream call and one
+	// token refresh. The call is not tied to the first caller's request.
+	result, errDo, _ := hubFlight.Do(cacheKey, func() (any, error) {
+		token, errToken := h.resolveTokenForAuth(context.Background(), auth, "")
+		if errToken != nil || token == "" {
+			return hubAnswer{status: http.StatusBadGateway, body: `{"error":"the account's token is unavailable"}`}, nil
+		}
+		header.Set("Authorization", "Bearer "+token)
+		status, respBody, err := h.hubDo(context.Background(), auth, method, target, header, payload)
+		if err != nil {
+			return nil, err
+		}
+		if provider == "antigravity" && method == http.MethodGet {
+			respBody = trimUserInfo(respBody)
+		}
+		hubCachePut(cacheKey, status, respBody)
+		return hubAnswer{status: status, body: respBody}, nil
+	})
 	if errDo != nil {
 		log.WithError(errDo).Debug("skid hub: usage request failed")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "request failed"})
 		return
 	}
-	if provider == "antigravity" && method == http.MethodGet {
-		respBody = trimUserInfo(respBody)
-	}
-	hubCachePut(cacheKey, status, respBody)
-	c.JSON(http.StatusOK, apiCallResponse{StatusCode: status, Body: respBody})
+	answer := result.(hubAnswer)
+	c.JSON(http.StatusOK, apiCallResponse{StatusCode: answer.status, Body: answer.body})
 }
 
 func isGrokUsage(u *url.URL) bool {
