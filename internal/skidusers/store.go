@@ -296,25 +296,36 @@ func cleanText(s string, max int) string {
 	return s
 }
 
-func cleanScope(scope *Scope) *Scope {
+func cleanScope(scope *Scope) (*Scope, error) {
 	if scope == nil {
-		return nil
+		return nil, nil
 	}
-	clean := func(in []string) []string {
+	var err error
+	clean := func(name string, in []string) []string {
 		var out []string
 		for _, p := range in {
-			if p = strings.TrimSpace(p); p != "" && len(p) <= 200 && !slices.Contains(out, p) && len(out) < maxScopePatterns {
-				out = append(out, p)
+			p = strings.TrimSpace(p)
+			if p == "" || slices.Contains(out, p) {
+				continue
 			}
+			if len(p) > 200 || len(out) >= maxScopePatterns {
+				// Never drop a pattern quietly: dropping an exclusion widens the scope.
+				err = fmt.Errorf("%w: %s takes at most %d patterns of up to 200 characters", ErrInvalid, name, maxScopePatterns)
+				return nil
+			}
+			out = append(out, p)
 		}
 		return out
 	}
-	out := &Scope{Providers: clean(scope.Providers), Models: clean(scope.Models),
-		ExcludedProviders: clean(scope.ExcludedProviders), ExcludedModels: clean(scope.ExcludedModels)}
-	if out.ModelScope() == nil {
-		return nil
+	out := &Scope{Providers: clean("providers", scope.Providers), Models: clean("models", scope.Models),
+		ExcludedProviders: clean("excluded-providers", scope.ExcludedProviders), ExcludedModels: clean("excluded-models", scope.ExcludedModels)}
+	if err != nil {
+		return nil, err
 	}
-	return out
+	if out.ModelScope() == nil {
+		return nil, nil
+	}
+	return out, nil
 }
 
 func cleanLimits(l Limits) (Limits, error) {
@@ -489,7 +500,11 @@ func (s *Store) applyUserPatchLocked(u *User, p UserPatch) error {
 	if p.ClearScope {
 		u.Scope = nil
 	} else if p.Scope != nil {
-		u.Scope = cleanScope(p.Scope)
+		scope, err := cleanScope(p.Scope)
+		if err != nil {
+			return err
+		}
+		u.Scope = scope
 	}
 	if p.Limits != nil {
 		limits, err := cleanLimits(*p.Limits)
@@ -586,7 +601,11 @@ func applyKeyPatch(k *Key, p KeyPatch) error {
 	if p.ClearScope {
 		k.Scope = nil
 	} else if p.Scope != nil {
-		k.Scope = cleanScope(p.Scope)
+		scope, err := cleanScope(p.Scope)
+		if err != nil {
+			return err
+		}
+		k.Scope = scope
 	}
 	if p.Limits != nil {
 		limits, err := cleanLimits(*p.Limits)

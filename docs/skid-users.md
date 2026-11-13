@@ -65,15 +65,18 @@ seconds. If `skid-users.json` cannot be read, user keys are refused and skid
 does not fall back to letting requests in.
 
 With no user and no key in `config.yaml`'s `api-keys`, skid lets every request
-in, as upstream does. Once a user exists, or a user key was ever deleted, a
-request needs a key.
+in, as upstream does, unless `SKID_PANEL_URL` or `SKID_REQUIRE_KEY` is set.
+Once a user exists, or a user key was ever deleted, a request needs a key.
+After every key has moved into users, `config.yaml` no longer guards skid, so
+set one of those variables and back up both files.
 
 skid stores keys only as hashes, but a request's key still reaches usage
 plugins as upstream passes it (`Record.APIKey`), as for keys in `config.yaml`.
 Request logging skips `/v1/skid/*`, whose bodies hold sessions and new keys.
 
 Windows follow skid's time zone, so set `TZ` in its container (for example
-`Asia/Ho_Chi_Minh`); without it they reset at UTC midnight.
+`Asia/Ho_Chi_Minh`); without it they reset at UTC midnight. A scope takes at
+most 100 patterns per list, each up to 200 characters.
 
 ## Environment
 
@@ -82,6 +85,7 @@ Windows follow skid's time zone, so set `TZ` in its container (for example
 | `SKID_PANEL_URL` | The dashboard's base URL, such as `https://skid.example.ts.net:8317`. Sign-in links point at `<SKID_PANEL_URL>/management.html#/account?token=…`. Without it no link is made. |
 | `SKID_SMTP_URL` | `smtp://user:password@host:587` (STARTTLS required) or `smtps://user:password@host:465`, with the user and password URL-encoded (`skid%40example.com`). A Mailgun domain in the EU region uses `smtp.eu.mailgun.org`. Without it no mail is sent; the admin can copy a link instead. |
 | `SKID_MAIL_FROM` | The From address, such as `skid <skid@example.com>`. |
+| `SKID_REQUIRE_KEY` | `1` makes every request need a key even with no user and no key in `config.yaml`, as setting `SKID_PANEL_URL` does. Then a lost `skid-users.json` never leaves skid open. |
 
 ## User API
 
@@ -172,9 +176,11 @@ management key to the machine's key once skid accepts that key for the hub.
 ## Moving an existing setup over
 
 1. Deploy, with `TZ`, `SKID_PANEL_URL` and the SMTP settings.
-2. Create each user, and import the keys they already use from `config.yaml`
-   (the Users page, or `POST /v8/management/skid/users/:id/keys` with
-   `import`). The machines that use them keep working.
+2. Add `skid-users.json` and `skid-usage.json` to the backups. Create each
+   user, and import the keys they already use from `config.yaml` (the Users
+   page, or `POST /v8/management/skid/users/:id/keys` with `import`). The
+   machines that use them keep working, except on the routes user keys never
+   reach (Codex realtime, live and alpha search, the AI Studio gateway, video).
 3. Rerun the setup script on each machine: it labels the key with the machine
    and moves T3 Code's usage source to the key.
 4. Rotate the management key, so the copies friends hold stop working.

@@ -368,3 +368,29 @@ func TestAccessLeavesTheDecisionToAPluginProvider(t *testing.T) {
 		t.Fatalf("with a plugin provider, no keys must not mean open: %v", err)
 	}
 }
+
+func TestALostStoreNeverOpensSkidWhenKeysAreRequired(t *testing.T) {
+	defer UseForTest(newStore(t))()
+	RegisterAccess(false)
+	t.Setenv(PanelURLEnv, "")
+	t.Setenv(RequireKeyEnv, "1")
+	if _, err := authenticate(t, "/v1/chat/completions", ""); err == nil || err.Code != sdkaccess.AuthErrorCodeNoCredentials {
+		t.Fatalf("SKID_REQUIRE_KEY with an empty store: %v", err)
+	}
+	t.Setenv(RequireKeyEnv, "")
+	t.Setenv(PanelURLEnv, "https://skid.example.ts.net")
+	if _, err := authenticate(t, "/v1/chat/completions", ""); err == nil {
+		t.Fatal("SKID_PANEL_URL with an empty store let a request in")
+	}
+}
+
+func TestOverlongScopesAreRefused(t *testing.T) {
+	s := newStore(t)
+	many := make([]string, maxScopePatterns+1)
+	for i := range many {
+		many[i] = "model-" + strings.Repeat("x", i%5) + string(rune('a'+i%26)) + string(rune('a'+i/26))
+	}
+	if _, err := s.CreateUser(UserPatch{Email: ptr("a@example.com"), Scope: &Scope{ExcludedModels: many}}); err == nil {
+		t.Fatal("101 excluded models were accepted, which would drop one")
+	}
+}

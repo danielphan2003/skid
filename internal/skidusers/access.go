@@ -3,6 +3,7 @@ package skidusers
 import (
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -66,6 +67,22 @@ func Init(configFilePath string) {
 	}
 }
 
+// RequireKeyEnv, when truthy, makes every request need a key even with no
+// user and no key in config.yaml, so a lost skid-users.json never opens skid.
+// SKID_PANEL_URL being set (skid serves users) has the same effect.
+const RequireKeyEnv = "SKID_REQUIRE_KEY"
+
+func requireKey() bool {
+	if strings.TrimSpace(os.Getenv(PanelURLEnv)) != "" {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(RequireKeyEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 // configHasKeys records whether config.yaml lists any client key.
 var configHasKeys atomic.Bool
 
@@ -124,7 +141,7 @@ func UserRouteAllowed(method, path string) bool {
 // anything else is left to the other providers.
 func (accessProvider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
 	store := Default()
-	if !configHasKeys.Load() && !storeBroken.Load() && !store.HasUsers() {
+	if !configHasKeys.Load() && !storeBroken.Load() && !store.HasUsers() && !requireKey() {
 		if len(sdkaccess.RegisteredProviders()) > 1 {
 			// Another provider (a plugin) decides.
 			return nil, sdkaccess.NewNotHandledError()
