@@ -219,11 +219,15 @@ API differs). On top of that:
 - **Shown as Grok in T3, for now** (`internal/api/handlers/management/api_call_opencode_go.go`).
   T3 reads only `codex`, `claude`, `xai` and `antigravity` accounts from a hub.
   With `SKID_T3_OPENCODE_GO_AS_XAI=1` in skid's environment, the legacy list
-  also lists each Go key as an `xai` account (ID `<key ID>:xai`, email
-  "OpenCode Go", then "OpenCode Go 2"), and the Grok usage request T3 makes for
-  it (`https://cli-chat-proxy.grok.com/v1/billing`) is answered from Go's usage
-  endpoint in Grok's shape, which holds one window: Go's weekly one. T3 then
-  shows it under Grok. Unset it once T3 reads `opencode-go`, or Go shows twice.
+  also lists each Go key as three `xai` accounts, one per usage window,
+  because Grok's billing response (and T3's reader) holds one window: emails
+  "OpenCode Go 5h", "OpenCode Go weekly" and "OpenCode Go monthly" ("OpenCode
+  Go 2 5h" and so on for a second key), IDs `<key ID>:xai:<window>`, auth
+  indexes `<key index>:<window>`. The Grok usage request T3 makes for each
+  (`https://cli-chat-proxy.grok.com/v1/billing`) is answered from Go's usage
+  endpoint with that window in Grok's shape; T3 labels the 5-hour one
+  "Subscription". Such an account answers nothing else. Unset the variable
+  once T3 reads `opencode-go`, or Go shows twice.
 
 To go back to the generic provider, rename the entry (keep `prefix`, so model
 names don't change) and give it a `models` list again.

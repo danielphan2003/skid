@@ -135,7 +135,7 @@ func (h *Handler) APICall(c *gin.Context) {
 
 	authIndex := firstNonEmptyString(body.AuthIndexSnake, body.AuthIndexCamel, body.AuthIndexPascal)
 	auth := h.authByIndex(authIndex)
-	if h.opencodeGoAPICall(c, auth, parsedURL, requestProxyURL) {
+	if h.opencodeGoAPICall(c, authIndex, auth, parsedURL, requestProxyURL) {
 		return
 	}
 

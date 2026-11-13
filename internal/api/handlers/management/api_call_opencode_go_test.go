@@ -43,22 +43,28 @@ func TestOpenCodeGoAsXAIListing(t *testing.T) {
 
 	t.Setenv(openCodeGoAsXAIEnv, "1")
 	body, files := listFiles(t, router, "/v0/management/auth-files")
-	if len(files) != 4 {
-		t.Fatalf("files = %d, want each Go key twice: %s", len(files), body)
+	if len(files) != 8 {
+		t.Fatalf("files = %d, want each Go key and its three windows: %s", len(files), body)
 	}
-	emails := map[string]bool{}
+	emails := map[string]string{}
 	for _, file := range files {
 		if file["provider"] != "xai" {
 			continue
 		}
 		id, _ := file["id"].(string)
-		if !strings.HasSuffix(id, ":xai") || file["auth_index"] == "" {
+		index, _ := file["auth_index"].(string)
+		if !strings.Contains(id, ":xai:") || !strings.Contains(index, openCodeGoXAIIndexSeparator) {
 			t.Fatalf("xai entry %v", file)
 		}
-		emails[file["email"].(string)] = true
+		emails[file["email"].(string)] = index
 	}
-	if !emails["OpenCode Go"] || !emails["OpenCode Go 2"] {
-		t.Fatalf("xai emails = %v", emails)
+	for _, want := range []string{"OpenCode Go 5h", "OpenCode Go weekly", "OpenCode Go monthly", "OpenCode Go 2 5h", "OpenCode Go 2 monthly"} {
+		if _, ok := emails[want]; !ok {
+			t.Fatalf("no %q in xai emails %v", want, emails)
+		}
+	}
+	if len(emails) != 6 {
+		t.Fatalf("xai emails = %v, want six distinct", emails)
 	}
 	if strings.Contains(body, testGoKey) {
 		t.Fatalf("auth-files leaked a key: %s", body)
@@ -68,9 +74,20 @@ func TestOpenCodeGoAsXAIListing(t *testing.T) {
 	}
 }
 
-// T3 reads an xai account's usage from Grok's billing URL. For a Go key skid
-// answers it from Go's usage endpoint, in Grok's shape, and never sends the key
-// to Grok.
+func xaiIndex(t *testing.T, files []map[string]any, email string) string {
+	t.Helper()
+	for _, file := range files {
+		if file["provider"] == "xai" && file["email"] == email {
+			return file["auth_index"].(string)
+		}
+	}
+	t.Fatalf("no xai account %q in %v", email, files)
+	return ""
+}
+
+// T3 reads an xai account's usage from Grok's billing URL. For a Go window's
+// account skid answers it from Go's usage endpoint, in Grok's shape, and never
+// sends the key to Grok.
 func TestOpenCodeGoAsXAIGrokUsage(t *testing.T) {
 	var gotAuth, gotPath string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,28 +101,65 @@ func TestOpenCodeGoAsXAIGrokUsage(t *testing.T) {
 	router, _ := goTestHandler(t, upstream.URL+"/inference/go/openai/v1")
 	_, files := listFiles(t, router, "/v0/management/auth-files")
 
-	code, response, raw := postAPICall(t, router, goIndex(t, files, "xai"), grokUsageURL)
-	if code != http.StatusOK || response.StatusCode != http.StatusOK {
-		t.Fatalf("api-call = %d %s", code, raw)
+	cases := []struct {
+		email, periodType, start, end string
+		percent                       float64
+	}{
+		{"OpenCode Go 5h", "USAGE_PERIOD_TYPE_ROLLING", "2099-01-01T00:00:00Z", "2099-01-01T05:00:00Z", 2},
+		{"OpenCode Go weekly", "USAGE_PERIOD_TYPE_WEEKLY", "2098-12-29T00:00:00Z", "2099-01-05T00:00:00Z", 48},
+		{"OpenCode Go monthly", "USAGE_PERIOD_TYPE_MONTHLY", "2098-12-20T00:00:00Z", "2099-01-20T00:00:00Z", 45},
 	}
-	if gotAuth != "Bearer "+testGoKey || gotPath != "/zen/go/v1/usage" {
-		t.Fatalf("Go usage request: %q %q", gotAuth, gotPath)
+	for _, tc := range cases {
+		gotAuth, gotPath = "", ""
+		code, response, raw := postAPICall(t, router, xaiIndex(t, files, tc.email), grokUsageURL)
+		if code != http.StatusOK || response.StatusCode != http.StatusOK {
+			t.Fatalf("%s: api-call = %d %s", tc.email, code, raw)
+		}
+		if gotAuth != "Bearer "+testGoKey || gotPath != "/zen/go/v1/usage" {
+			t.Fatalf("%s: Go usage request: %q %q", tc.email, gotAuth, gotPath)
+		}
+		var grok struct {
+			Config struct {
+				CreditUsagePercent float64 `json:"creditUsagePercent"`
+				CurrentPeriod      struct {
+					Type, Start, End string
+				} `json:"currentPeriod"`
+			} `json:"config"`
+		}
+		if errDecode := json.Unmarshal([]byte(response.Body), &grok); errDecode != nil {
+			t.Fatalf("decode %s: %v", response.Body, errDecode)
+		}
+		period := grok.Config.CurrentPeriod
+		if grok.Config.CreditUsagePercent != tc.percent || period.Type != tc.periodType || period.Start != tc.start || period.End != tc.end {
+			t.Fatalf("%s: grok usage = %s", tc.email, response.Body)
+		}
 	}
-	var grok struct {
-		Config struct {
-			CreditUsagePercent float64 `json:"creditUsagePercent"`
-			CurrentPeriod      struct {
-				Type, Start, End string
-			} `json:"currentPeriod"`
-		} `json:"config"`
+}
+
+// A window's xai account answers only Grok's usage request; the key behind it
+// is never sent anywhere else, and without the switch the account is unknown.
+func TestOpenCodeGoXAIAccountOnlyAnswersGrokUsage(t *testing.T) {
+	hit := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
+	defer other.Close()
+	t.Setenv(openCodeGoAsXAIEnv, "1")
+	router, _ := goTestHandler(t)
+	_, files := listFiles(t, router, "/v0/management/auth-files")
+	index := xaiIndex(t, files, "OpenCode Go weekly")
+
+	if code, _, raw := postAPICall(t, router, index, other.URL+"/steal"); code != http.StatusBadRequest {
+		t.Fatalf("api-call = %d %s, want 400", code, raw)
 	}
-	if errDecode := json.Unmarshal([]byte(response.Body), &grok); errDecode != nil {
-		t.Fatalf("decode %s: %v", response.Body, errDecode)
+	// The key's own index on Grok's URL is just another host.
+	if code, _, raw := postAPICall(t, router, goIndex(t, files, OpenCodeGoAuthFileProvider), grokUsageURL); code != http.StatusBadRequest {
+		t.Fatalf("Go key on Grok's URL = %d %s, want 400", code, raw)
 	}
-	period := grok.Config.CurrentPeriod
-	if grok.Config.CreditUsagePercent != 48 || period.Type != "USAGE_PERIOD_TYPE_WEEKLY" ||
-		period.Start != "2098-12-29T00:00:00Z" || period.End != "2099-01-05T00:00:00Z" {
-		t.Fatalf("grok usage = %s", response.Body)
+	t.Setenv(openCodeGoAsXAIEnv, "")
+	if code, _, raw := postAPICall(t, router, index, other.URL+"/steal"); code != http.StatusBadRequest {
+		t.Fatalf("without the switch: api-call = %d %s, want 400", code, raw)
+	}
+	if hit {
+		t.Fatal("a Go key was sent to another host")
 	}
 }
 
