@@ -310,3 +310,61 @@ func TestSignInLinkComesOnlyFromTheEnvironment(t *testing.T) {
 		t.Fatalf("unsafe base accepted: %q", link)
 	}
 }
+
+func TestUsageOfADeletedKeyStillCounts(t *testing.T) {
+	s := newStore(t)
+	u, _ := s.CreateUser(UserPatch{Email: ptr("a@example.com"), Limits: &Limits{Daily: 100}})
+	k, secret, _ := s.CreateKey(u.ID, KeyPatch{})
+	// The key is deleted while its request runs; the usage arrives after.
+	if err := s.DeleteKey(u.ID, k.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.HandleUsage(context.Background(), coreusage.Record{APIKey: secret, Provider: "codex", Model: "gpt-6", RequestedAt: s.now(),
+		Detail: coreusage.Detail{InputTokens: 150, TotalTokens: 150}})
+	if w := s.UserWindows(u.ID, u.Limits); w[0].Used != 150 {
+		t.Fatalf("user daily used = %d, want 150", w[0].Used)
+	}
+	_, next, _ := s.CreateKey(u.ID, KeyPatch{})
+	g, _, _ := s.Lookup(next)
+	if _, full := s.QuotaExceeded(g); !full {
+		t.Fatal("deleting a key reset the user's quota")
+	}
+}
+
+func TestTheUserCannotEnableAKeyTheAdminDisabled(t *testing.T) {
+	s := newStore(t)
+	u := mustUser(t, s, "a@example.com")
+	k, secret, _ := s.CreateKey(u.ID, KeyPatch{})
+	if _, err := s.UpdateKeyAsAdmin(u.ID, k.ID, KeyPatch{Disabled: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateKey(u.ID, k.ID, KeyPatch{Disabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, refused := s.Lookup(secret); ok || !refused {
+		t.Fatal("the user enabled a key the admin disabled")
+	}
+	if _, err := s.UpdateKeyAsAdmin(u.ID, k.ID, KeyPatch{Disabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.Lookup(secret); !ok {
+		t.Fatal("the admin could not enable the key again")
+	}
+}
+
+type otherProvider struct{}
+
+func (otherProvider) Identifier() string { return "plugin-test" }
+func (otherProvider) Authenticate(context.Context, *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
+	return nil, sdkaccess.NewNoCredentialsError()
+}
+
+func TestAccessLeavesTheDecisionToAPluginProvider(t *testing.T) {
+	defer UseForTest(newStore(t))()
+	RegisterAccess(false)
+	sdkaccess.RegisterProvider("plugin-test", otherProvider{})
+	defer sdkaccess.UnregisterProvider("plugin-test")
+	if _, err := authenticate(t, "/v1/chat/completions", ""); err == nil || err.Code != sdkaccess.AuthErrorCodeNotHandled {
+		t.Fatalf("with a plugin provider, no keys must not mean open: %v", err)
+	}
+}

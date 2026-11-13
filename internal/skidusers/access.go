@@ -88,7 +88,8 @@ func (accessProvider) Identifier() string { return AccessProviderType }
 // the scope. Every other route, including any a later upstream merge adds, is
 // denied to user keys: the Codex realtime, live and alpha-search routes, the
 // AI Studio websocket gateway (/v1/ws, where a key would attach as an upstream
-// provider), and video retrieval by ID.
+// provider), and video generation, which quotas do not meter and whose results
+// a user key could not fetch.
 var userRoutes = map[string][]string{
 	http.MethodGet: {
 		"/v1/models", "/v1/models/*", "/v1/responses", "/backend-api/codex/responses",
@@ -96,9 +97,8 @@ var userRoutes = map[string][]string{
 	},
 	http.MethodPost: {
 		"/v1/chat/completions", "/v1/completions", "/v1/images/generations", "/v1/images/edits",
-		"/v1/videos", "/v1/videos/generations", "/v1/videos/edits", "/v1/videos/extensions",
 		"/v1/audio/speech", "/v1/tts", "/v1/messages", "/v1/messages/count_tokens",
-		"/v1/responses", "/v1/responses/compact", "/openai/v1/videos",
+		"/v1/responses", "/v1/responses/compact",
 		"/backend-api/codex/responses", "/backend-api/codex/responses/compact",
 		"/v1beta/models/*", "/v1beta/interactions",
 	},
@@ -125,6 +125,10 @@ func UserRouteAllowed(method, path string) bool {
 func (accessProvider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
 	store := Default()
 	if !configHasKeys.Load() && !storeBroken.Load() && !store.HasUsers() {
+		if len(sdkaccess.RegisteredProviders()) > 1 {
+			// Another provider (a plugin) decides.
+			return nil, sdkaccess.NewNotHandledError()
+		}
 		// No client key anywhere: let the request in, as upstream does when no
 		// provider is registered.
 		return nil, nil

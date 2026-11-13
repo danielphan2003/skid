@@ -55,9 +55,10 @@ type usageBook struct {
 	path string
 	now  func() time.Time
 
-	mu    sync.Mutex
-	data  usageData
-	dirty bool
+	mu      sync.Mutex
+	writeMu sync.Mutex
+	data    usageData
+	dirty   bool
 }
 
 func openUsageBook(dir string, now func() time.Time) (*usageBook, error) {
@@ -151,8 +152,11 @@ func (b *usageBook) lastUsed(keyID string) time.Time {
 }
 
 func (b *usageBook) flush() {
+	// One flush at a time; the write happens outside b.mu, so quota checks
+	// never wait on the disk.
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	cutoff := b.now().Add(-usageRetention).UTC().Truncate(time.Hour).Unix()
 	for keyID, hours := range b.data.Hours {
 		for hour := range hours {
@@ -166,17 +170,21 @@ func (b *usageBook) flush() {
 		}
 	}
 	if !b.dirty {
+		b.mu.Unlock()
 		return
 	}
 	raw, err := json.Marshal(b.data)
+	b.dirty = err != nil
+	b.mu.Unlock()
 	if err == nil {
 		err = writeFileAtomic(b.path, raw)
 	}
 	if err != nil {
 		log.WithError(err).Warn("skid users: save usage")
-		return
+		b.mu.Lock()
+		b.dirty = true
+		b.mu.Unlock()
 	}
-	b.dirty = false
 }
 
 // Point is the usage of a set of keys in one step of a series.
@@ -403,12 +411,17 @@ func (s *Store) HandleUsage(_ context.Context, record coreusage.Record) {
 	s.usage.add(grant.KeyID, grant.UserID, model, u, at)
 }
 
+// ownerOf finds whose key it is, even after the key or its user was disabled
+// or deleted, so a request that was running then still counts.
 func (s *Store) ownerOf(key string) (Grant, bool) {
+	h := Hash(key)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	idx, found := s.byHash[Hash(key)]
-	if !found {
-		return Grant{}, false
+	if idx, found := s.byHash[h]; found {
+		return Grant{UserID: s.data.Users[idx[0]].ID, KeyID: s.data.Users[idx[0]].Keys[idx[1]].ID}, true
 	}
-	return Grant{UserID: s.data.Users[idx[0]].ID, KeyID: s.data.Users[idx[0]].Keys[idx[1]].ID}, true
+	if t, deleted := s.tombstones[h]; deleted && t.KeyID != "" {
+		return Grant{UserID: t.UserID, KeyID: t.KeyID}, true
+	}
+	return Grant{}, false
 }

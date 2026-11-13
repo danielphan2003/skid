@@ -96,6 +96,12 @@ func (m *mailer) send(to string, msg []byte) error {
 	if err != nil {
 		return err
 	}
+	// The whole exchange gets one deadline, so a stalled mail server cannot
+	// hold a sign-in mail forever.
+	if err = conn.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		_ = conn.Close()
+		return err
+	}
 	c, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()

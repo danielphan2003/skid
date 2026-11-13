@@ -7,6 +7,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -45,31 +46,35 @@ func userKeyGate(ctx context.Context, entryProtocol string) *interfaces.ErrorMes
 // or a used-up quota (429). OpenAI's quota error is insufficient_quota, which
 // Codex does not retry.
 func userKeyRefusal(entryProtocol string, status int, message string) *interfaces.ErrorMessage {
-	var body string
+	quota := status == http.StatusTooManyRequests
+	var doc *ojson.Doc
+	var err error
 	switch entryProtocol {
 	case constant.Claude:
 		kind := "authentication_error"
-		if status == http.StatusTooManyRequests {
+		if quota {
 			kind = "rate_limit_error"
 		}
-		body, _ = ojson.Set(`{"type":"error","error":{}}`, "error.type", kind)
-		body, _ = ojson.Set(body, "error.message", message)
+		doc = ojson.NewDocString(`{"type":"error","error":{}}`)
+		err = errors.Join(doc.Set("error.type", kind), doc.Set("error.message", message))
 	case constant.Gemini, constant.GeminiInteractions, constant.Interactions:
 		code := "UNAUTHENTICATED"
-		if status == http.StatusTooManyRequests {
+		if quota {
 			code = "RESOURCE_EXHAUSTED"
 		}
-		body, _ = ojson.Set(`{"error":{}}`, "error.code", status)
-		body, _ = ojson.Set(body, "error.status", code)
-		body, _ = ojson.Set(body, "error.message", message)
+		doc = ojson.NewDocString(`{"error":{}}`)
+		err = errors.Join(doc.Set("error.code", status), doc.Set("error.status", code), doc.Set("error.message", message))
 	default:
 		code := "invalid_api_key"
-		if status == http.StatusTooManyRequests {
+		if quota {
 			code = "insufficient_quota"
 		}
-		body, _ = ojson.Set(`{"error":{"param":null}}`, "error.type", code)
-		body, _ = ojson.Set(body, "error.code", code)
-		body, _ = ojson.Set(body, "error.message", message)
+		doc = ojson.NewDocString(`{"error":{"param":null}}`)
+		err = errors.Join(doc.Set("error.type", code), doc.Set("error.code", code), doc.Set("error.message", message))
+	}
+	body := doc.String()
+	if err != nil {
+		body = `{"error":{"message":"request refused"}}`
 	}
 	return &interfaces.ErrorMessage{StatusCode: status, Error: &scopeRefusalError{body: body}}
 }

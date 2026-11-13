@@ -179,6 +179,7 @@ websockets for Codex.
   | `internal/api/server_routes.go` | open the store, add `/v1/skid/*` |
   | `internal/api/server_management.go`, `server_management_v8.go` | the hub middleware before the management key check; the admin routes |
   | `internal/api/server.go` | save usage when the server stops |
+  | `internal/api/middleware/request_logging.go` | never log `/v1/skid/*` bodies (sessions, new keys) |
 
 Everything else is upstream configuration:
 

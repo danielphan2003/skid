@@ -214,13 +214,12 @@ fi
 # instead of the management key, and its Antigravity provider runs on skid.
 # T3 moves a key written into settings.json into its own secret store.
 if [[ -s $t3_settings ]]; then
-  # The usage hub takes the key only once skid knows whose key it is.
-  hub=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 20 \
-    -H @<(printf 'Authorization: Bearer %s\n' "$(<"$keyfile")") "$url/v0/management/auth-files" 2>/dev/null || true)
-  python3 -I - "$t3_settings" "$url" "$keyfile" "$hub" "${urls[@]}" <<'PY'
+  # The usage hub takes the key only once it is a skid user's key, which is
+  # when skid took the machine report above.
+  python3 -I - "$t3_settings" "$url" "$keyfile" "$reported" "${urls[@]}" <<'PY'
 import base64, json, os, sys, time
 from urllib.parse import urlsplit
-path, url, keyfile, hub, urls = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+path, url, keyfile, reported, urls = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
 key = open(keyfile).read().strip()
 s = json.load(open(path))
 secrets = os.path.join(os.path.dirname(path), "secrets")
@@ -229,7 +228,7 @@ def b64(v):
 def stored(name):
     # T3 keeps a moved secret in secrets/<name>.bin; the key is unchanged when it matches.
     try:
-        return open(os.path.join(secrets, name + ".bin")).read() == key
+        return open(os.path.join(secrets, name + ".bin"), "rb").read() == key.encode()
     except OSError:
         return False
 def origin(u):
@@ -241,7 +240,7 @@ def origin(u):
         return None
 ours = {origin(u) for u in urls + [url]}
 changed, notes = False, []
-if hub == "200":
+if reported == "204":
     sources = s.setdefault("usageLimitSources", {})
     mine = [i for i, v in sources.items() if isinstance(v, dict) and v.get("kind") == "cliproxy" and origin(str(v.get("url", ""))) in ours]
     for i in mine:
@@ -258,9 +257,16 @@ if hub == "200":
 else:
     notes.append("usage limits unchanged: skid does not take this key for usage yet (ask skid's admin), rerun this after")
 instances = s.setdefault("providerInstances", {})
+def antigravity(v):
+    return isinstance(v, dict) and v.get("driver") == "antigravity"
 name = "antigravity"
-if not isinstance(instances.get(name), dict) or instances[name].get("driver") != "antigravity":
-    name = next((i for i, v in instances.items() if isinstance(v, dict) and v.get("driver") == "antigravity"), name)
+if not antigravity(instances.get(name)):
+    name = next((i for i, v in instances.items() if antigravity(v)), None)
+if name is None:
+    # A new instance, never over one of another driver.
+    name = "antigravity"
+    while name in instances:
+        name += "-skid"
 inst = instances.setdefault(name, {})
 before = json.dumps(inst, sort_keys=True)
 inst["driver"] = "antigravity"
@@ -271,8 +277,12 @@ inst["config"] = config
 config["authMethod"] = "gemini-api-key"
 if not stored(f"provider-config-{b64(name)}-{b64('antigravity')}-{b64('apiKey')}") and config.get("apiKey") != key:
     config["apiKey"] = key
-env = [v for v in inst.get("environment", []) if not (isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL")]
-inst["environment"] = env + [{"name": "GOOGLE_GEMINI_BASE_URL", "value": url, "sensitive": False}]
+def base_url(v):
+    return isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL"
+env = inst.get("environment") if isinstance(inst.get("environment"), list) else []
+current = [v for v in env if base_url(v)]
+if not (len(current) == 1 and current[0].get("value") == url and current[0].get("sensitive") is False):
+    inst["environment"] = [v for v in env if not base_url(v)] + [{"name": "GOOGLE_GEMINI_BASE_URL", "value": url, "sensitive": False}]
 if json.dumps(inst, sort_keys=True) != before:
     changed = True
 notes.append("Antigravity runs on skid")

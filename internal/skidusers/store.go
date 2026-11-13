@@ -8,7 +8,6 @@ package skidusers
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,12 +31,13 @@ const (
 	// authenticates a model request.
 	SessionPrefix = "skid-session-"
 
-	usersFile      = "skid-users.json"
-	sessionTTL     = 30 * 24 * time.Hour
-	magicLinkTTL   = 15 * time.Minute
-	maxKeysPerUser = 50
-	maxNameLength  = 80
-	maxLabelLength = 80
+	usersFile        = "skid-users.json"
+	sessionTTL       = 30 * 24 * time.Hour
+	magicLinkTTL     = 15 * time.Minute
+	maxKeysPerUser   = 50
+	maxScopePatterns = 100
+	maxNameLength    = 80
+	maxLabelLength   = 80
 )
 
 // MachineKinds are the machine icons T3 Code knows.
@@ -89,9 +89,11 @@ type Key struct {
 	Last4     string    `json:"last4"`
 	CreatedAt time.Time `json:"created_at"`
 	Disabled  bool      `json:"disabled,omitempty"`
-	Scope     *Scope    `json:"scope,omitempty"`
-	Limits    Limits    `json:"limits"`
-	Machine   *Machine  `json:"machine,omitempty"`
+	// AdminDisabled is set by skid's admin; the key's user cannot clear it.
+	AdminDisabled bool     `json:"admin_disabled,omitempty"`
+	Scope         *Scope   `json:"scope,omitempty"`
+	Limits        Limits   `json:"limits"`
+	Machine       *Machine `json:"machine,omitempty"`
 }
 
 // User is someone skid's admin let in. Scope and Limits are the admin's
@@ -113,12 +115,19 @@ type session struct {
 	Expires time.Time `json:"expires"`
 }
 
+// tombstone is a deleted key: refused even when a copy of the key is still in
+// config.yaml's api-keys, and still its user's for requests that were running
+// when it was deleted.
+type tombstone struct {
+	Hash   string `json:"sha256"`
+	UserID string `json:"user_id,omitempty"`
+	KeyID  string `json:"key_id,omitempty"`
+}
+
 type usersData struct {
-	Users []User `json:"users"`
-	// Tombstones are the hashes of deleted keys. They are refused even when a
-	// copy of the key is still in config.yaml's api-keys.
-	Tombstones []string  `json:"tombstones,omitempty"`
-	Sessions   []session `json:"sessions,omitempty"`
+	Users      []User      `json:"users"`
+	Tombstones []tombstone `json:"tombstones,omitempty"`
+	Sessions   []session   `json:"sessions,omitempty"`
 }
 
 type magicToken struct {
@@ -134,7 +143,7 @@ type Store struct {
 	mu         sync.RWMutex
 	data       usersData
 	byHash     map[string][2]int // key hash -> user index, key index
-	tombstones map[string]bool
+	tombstones map[string]tombstone
 	sessions   map[string]*session
 	magic      map[string]magicToken
 
@@ -177,9 +186,9 @@ func (s *Store) reindexLocked() {
 			s.byHash[s.data.Users[ui].Keys[ki].Hash] = [2]int{ui, ki}
 		}
 	}
-	s.tombstones = map[string]bool{}
-	for _, h := range s.data.Tombstones {
-		s.tombstones[h] = true
+	s.tombstones = map[string]tombstone{}
+	for _, t := range s.data.Tombstones {
+		s.tombstones[t.Hash] = t
 	}
 	s.sessions = map[string]*session{}
 	for i := range s.data.Sessions {
@@ -188,6 +197,8 @@ func (s *Store) reindexLocked() {
 }
 
 // saveLocked writes skid-users.json atomically, readable by skid's user only.
+// When the write fails, the change is undone in memory too: the file still
+// holds the last saved state, and it is read back.
 func (s *Store) saveLocked() error {
 	now := s.now()
 	kept := s.data.Sessions[:0]
@@ -203,9 +214,24 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	if err = writeFileAtomic(filepath.Join(s.dir, usersFile), raw); err != nil {
+		s.revertLocked()
 		return fmt.Errorf("skid users: save: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) revertLocked() {
+	var saved usersData
+	raw, err := os.ReadFile(filepath.Join(s.dir, usersFile))
+	if err == nil {
+		err = json.Unmarshal(raw, &saved)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.WithError(err).Error("skid users: read back after a failed save")
+		return
+	}
+	s.data = saved
+	s.reindexLocked()
 }
 
 func writeFileAtomic(path string, raw []byte) error {
@@ -277,7 +303,7 @@ func cleanScope(scope *Scope) *Scope {
 	clean := func(in []string) []string {
 		var out []string
 		for _, p := range in {
-			if p = strings.TrimSpace(p); p != "" && len(p) <= 200 && !slices.Contains(out, p) {
+			if p = strings.TrimSpace(p); p != "" && len(p) <= 200 && !slices.Contains(out, p) && len(out) < maxScopePatterns {
 				out = append(out, p)
 			}
 		}
@@ -314,6 +340,8 @@ func cleanMachine(m *Machine, source string) (*Machine, error) {
 
 // Grant is what a presented key may do.
 type Grant struct {
+	// Key is the presented key itself, kept in memory only.
+	Key           string
 	UserID, KeyID string
 	// Scopes are the user's ceiling and the key's own scope; nil allows all.
 	UserScope, KeyScope   *internalconfig.APIKeyModelScope
@@ -330,7 +358,7 @@ func (s *Store) Lookup(key string) (grant Grant, ok, refused bool) {
 	h := Hash(key)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.tombstones[h] {
+	if _, deleted := s.tombstones[h]; deleted {
 		return Grant{}, false, true
 	}
 	idx, found := s.byHash[h]
@@ -339,10 +367,10 @@ func (s *Store) Lookup(key string) (grant Grant, ok, refused bool) {
 	}
 	u := &s.data.Users[idx[0]]
 	k := &u.Keys[idx[1]]
-	if u.Disabled || k.Disabled {
+	if u.Disabled || k.Disabled || k.AdminDisabled {
 		return Grant{}, false, true
 	}
-	return Grant{UserID: u.ID, KeyID: k.ID, UserScope: u.Scope.ModelScope(), KeyScope: k.Scope.ModelScope(),
+	return Grant{Key: key, UserID: u.ID, KeyID: k.ID, UserScope: u.Scope.ModelScope(), KeyScope: k.Scope.ModelScope(),
 		UserLimits: u.Limits, KeyLimits: k.Limits}, true, false
 }
 
@@ -411,8 +439,6 @@ func (s *Store) CreateUser(p UserPatch) (User, error) {
 	}
 	s.data.Users = append(s.data.Users, u)
 	if err := s.saveLocked(); err != nil {
-		s.data.Users = s.data.Users[:len(s.data.Users)-1]
-		s.reindexLocked()
 		return User{}, err
 	}
 	return copyUser(u), nil
@@ -484,7 +510,7 @@ func (s *Store) DeleteUser(id string) error {
 		return ErrNotFound
 	}
 	for _, k := range s.data.Users[ui].Keys {
-		s.data.Tombstones = append(s.data.Tombstones, k.Hash)
+		s.data.Tombstones = append(s.data.Tombstones, tombstone{Hash: k.Hash, UserID: id, KeyID: k.ID})
 	}
 	s.dropSessionsLocked(id)
 	s.data.Users = slices.Delete(s.data.Users, ui, ui+1)
@@ -532,7 +558,10 @@ func (s *Store) addKey(userID, plain string, p KeyPatch) (Key, error) {
 		return Key{}, fmt.Errorf("%w: a user has at most %d keys", ErrInvalid, maxKeysPerUser)
 	}
 	h := Hash(plain)
-	if _, exists := s.byHash[h]; exists || s.tombstones[h] {
+	if _, deleted := s.tombstones[h]; deleted {
+		return Key{}, fmt.Errorf("%w: that key was deleted", ErrConflict)
+	}
+	if _, exists := s.byHash[h]; exists {
 		return Key{}, fmt.Errorf("%w: that key is already a user's key or was deleted", ErrConflict)
 	}
 	k := Key{ID: newID("k_"), Hash: h, Last4: plain[len(plain)-4:], CreatedAt: s.now().UTC()}
@@ -541,8 +570,6 @@ func (s *Store) addKey(userID, plain string, p KeyPatch) (Key, error) {
 	}
 	s.data.Users[ui].Keys = append(s.data.Users[ui].Keys, k)
 	if err := s.saveLocked(); err != nil {
-		s.data.Users[ui].Keys = s.data.Users[ui].Keys[:len(s.data.Users[ui].Keys)-1]
-		s.reindexLocked()
 		return Key{}, err
 	}
 	s.usage.setOwner(k.ID, userID)
@@ -600,6 +627,32 @@ func (s *Store) UpdateKey(userID, keyID string, p KeyPatch) (Key, error) {
 	return *k, nil
 }
 
+// UpdateKeyAsAdmin changes one of a user's keys for skid's admin. Disabling
+// sets the admin's flag, which the key's user cannot clear.
+func (s *Store) UpdateKeyAsAdmin(userID, keyID string, p KeyPatch) (Key, error) {
+	disabled := p.Disabled
+	p.Disabled = nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ui, ki := s.keyIndexLocked(userID, keyID)
+	if ki < 0 {
+		return Key{}, ErrNotFound
+	}
+	k := &s.data.Users[ui].Keys[ki]
+	before := *k
+	if err := applyKeyPatch(k, p); err != nil {
+		*k = before
+		return Key{}, err
+	}
+	if disabled != nil {
+		k.AdminDisabled = *disabled
+	}
+	if err := s.saveLocked(); err != nil {
+		return Key{}, err
+	}
+	return *k, nil
+}
+
 // DeleteKey removes one of a user's keys and tombstones its hash.
 func (s *Store) DeleteKey(userID, keyID string) error {
 	s.mu.Lock()
@@ -608,7 +661,8 @@ func (s *Store) DeleteKey(userID, keyID string) error {
 	if ki < 0 {
 		return ErrNotFound
 	}
-	s.data.Tombstones = append(s.data.Tombstones, s.data.Users[ui].Keys[ki].Hash)
+	k := s.data.Users[ui].Keys[ki]
+	s.data.Tombstones = append(s.data.Tombstones, tombstone{Hash: k.Hash, UserID: userID, KeyID: k.ID})
 	s.data.Users[ui].Keys = slices.Delete(s.data.Users[ui].Keys, ki, ki+1)
 	return s.saveLocked()
 }
@@ -709,7 +763,7 @@ func (s *Store) SessionUser(token string) (User, bool) {
 	defer s.mu.RUnlock()
 	sess, found := s.sessions[h]
 	now := s.now()
-	if !found || subtle.ConstantTimeCompare([]byte(sess.Hash), []byte(h)) != 1 || !sess.Expires.After(now) {
+	if !found || !sess.Expires.After(now) {
 		return User{}, false
 	}
 	ui := s.userIndexLocked(sess.UserID)

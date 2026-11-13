@@ -214,10 +214,12 @@ try {
   }
 } catch { }
 if ($machineLabel.Length -gt 80) { $machineLabel = $machineLabel.Substring(0, 80) }
+$machineReported = $false
 try {
   $machineBody = [pscustomobject][ordered]@{ label = $machineLabel; kind = $machineKind } | ConvertTo-Json -Compress
   $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Method Put -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($machineBody)) `
     -Headers @{ Authorization = "Bearer $((Read-Text $keyFile).Trim())" } -Uri "$url/v1/skid/key/machine"
+  $machineReported = $true
   $shown = if ($machineKind) { "$machineLabel ($machineKind)" } else { $machineLabel }
   Write-Host "  Machine:     $shown"
 } catch { }
@@ -227,18 +229,15 @@ try {
 # T3 moves a key written into settings.json into its own secret store.
 if ($t3Installed) {
   $key = (Read-Text $keyFile).Trim()
-  # The usage hub takes the key only once skid knows whose key it is.
-  $hubTakesKey = $false
-  try {
-    $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Headers @{ Authorization = "Bearer $key" } -Uri "$url/v0/management/auth-files"
-    $hubTakesKey = $true
-  } catch { }
+  # The usage hub takes the key only once it is a skid user's key, which is
+  # when skid took the machine report above.
+  $hubTakesKey = $machineReported
   $secretsDir = Join-Path (Split-Path $t3SettingsPath) 'secrets'
   function B64Url([string]$s) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s)).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
   # T3 keeps a moved secret in secrets\<name>.bin; the key is unchanged when it matches.
   function Stored([string]$name) {
     $p = Join-Path $secretsDir "$name.bin"
-    (Test-Path -LiteralPath $p) -and ((Read-Text $p) -ceq $key)
+    (Test-Path -LiteralPath $p) -and ([Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) -ceq [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($key)))
   }
   function Origin([string]$u) {
     try {
@@ -279,6 +278,10 @@ if ($t3Installed) {
   if (-not ($instances.PSObject.Properties[$name] -and (& $isAntigravity $instances.$name))) {
     $other = @($instances.PSObject.Properties | Where-Object { & $isAntigravity $_.Value } | Select-Object -First 1)
     if ($other) { $name = $other[0].Name }
+    else {
+      # A new instance, never over one of another driver.
+      while ($instances.PSObject.Properties[$name]) { $name += '-skid' }
+    }
   }
   if (-not ($instances.PSObject.Properties[$name] -and $instances.$name -is [pscustomobject])) { Set-Property $instances $name ([pscustomobject]@{}) }
   $inst = $instances.$name

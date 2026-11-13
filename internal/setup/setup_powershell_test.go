@@ -120,8 +120,8 @@ type machine struct {
 	dead      string
 	paths     struct{ claude, codex, opencode, key, plugin string }
 	real      bool // run the real CLIs from PATH instead of stubs
-	// hubRefuses makes the mock usage hub refuse psKey, as skid does for a key
-	// no user owns.
+	// hubRefuses makes the mock skid treat psKey as a key no user owns: the
+	// machine report and the usage hub refuse it.
 	hubRefuses bool
 	// machines are the machine reports the mock skid received.
 	machines []map[string]any
@@ -201,7 +201,7 @@ func newMachine(t *testing.T, tools ...string) *machine {
 		c.JSON(http.StatusOK, gin.H{"files": []gin.H{}})
 	})
 	engine.PUT("/v1/skid/key/machine", func(c *gin.Context) {
-		if c.GetHeader("Authorization") != "Bearer "+psKey {
+		if m.hubRefuses || c.GetHeader("Authorization") != "Bearer "+psKey {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid key"})
 			return
 		}

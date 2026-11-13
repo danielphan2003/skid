@@ -38,6 +38,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -102,8 +103,6 @@ var (
 	hubTestTransport http.RoundTripper
 )
 
-const hubGrantContextKey = "skid-hub-grant"
-
 // SkidHubMiddleware lets a skid user's key read the usage hub and keeps every
 // other user credential away from the management routes. It runs before the
 // management key check.
@@ -124,7 +123,6 @@ func (h *Handler) SkidHubMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		c.Set(hubGrantContextKey, grant)
 		switch c.Request.Method + " " + c.FullPath() {
 		case http.MethodGet + " /v0/management/auth-files":
 			h.hubAuthFiles(c, grant)
@@ -164,12 +162,26 @@ func hubProvider(auth *coreauth.Auth) string {
 // read it: an enabled codex, claude, xai or antigravity account the list
 // shows, whose provider serves a model the key may use. auth-files and
 // api-call admit accounts by this one test.
+// hubScopes are the scopes the key's requests pass: its user's, its own, and
+// an access.model-scopes rule that names the key. Rules picked by headers
+// alone do not apply: T3 sends its own, not the CLI's.
+func (h *Handler) hubScopes(grant skidusers.Grant) []*config.APIKeyModelScope {
+	h.mu.Lock()
+	cfg := h.cfg
+	h.mu.Unlock()
+	scopes := []*config.APIKeyModelScope{grant.UserScope, grant.KeyScope}
+	if rule := cfg.ModelScopeForKey(grant.Key); rule != nil && len(rule.Keys) > 0 {
+		scopes = append(scopes, rule)
+	}
+	return scopes
+}
+
 func (h *Handler) hubAccount(auth *coreauth.Auth, grant skidusers.Grant) gin.H {
 	p := hubProvider(auth)
 	// OAuth logins only: an API key account's key must never be sent to a
 	// first-party usage host it was not made for.
 	if p == "" || auth.Disabled || auth.Status == coreauth.StatusDisabled || auth.AuthKind() != coreauth.AuthKindOAuth ||
-		!skidusers.ProviderAllowed(p, grant.UserScope, grant.KeyScope) {
+		!skidusers.ProviderAllowed(p, h.hubScopes(grant)...) {
 		return nil
 	}
 	entry := h.buildAuthFileEntry(auth, authFileQuotaContext{})
@@ -188,7 +200,7 @@ func (h *Handler) hubAuthFiles(c *gin.Context, grant skidusers.Grant) {
 				files = append(files, entry)
 			}
 		}
-		if openCodeGoAsXAI() && skidusers.ProviderAllowed(OpenCodeGoAuthFileProvider, grant.UserScope, grant.KeyScope) {
+		if openCodeGoAsXAI() && skidusers.ProviderAllowed(OpenCodeGoAuthFileProvider, h.hubScopes(grant)...) {
 			for _, entry := range opencodeGoAuthFileEntries(auths, "", "", false, false, time.Now()) {
 				if entry["provider"] == "xai" {
 					files = append(files, trimHubEntry(entry))
@@ -307,7 +319,7 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 	if openCodeGoAsXAI() {
 		if goAuth, window, ok := h.openCodeGoXAIAuth(index); ok {
 			if method != http.MethodGet || !isGrokUsage(target) || goAuth.Disabled ||
-				!skidusers.ProviderAllowed(OpenCodeGoAuthFileProvider, grant.UserScope, grant.KeyScope) {
+				!skidusers.ProviderAllowed(OpenCodeGoAuthFileProvider, h.hubScopes(grant)...) {
 				c.JSON(http.StatusForbidden, gin.H{"error": "that request is not a usage request"})
 				return
 			}
@@ -351,7 +363,10 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 		header.Del("chatgpt-account-id")
 	}
 
-	cacheKey := auth.ID + "\x00" + method + "\x00" + target.String() + "\x00" + header.Get("chatgpt-account-id")
+	cacheKey := auth.ID + "\x00" + method + "\x00" + target.String()
+	for _, name := range []string{"user-agent", "openai-beta", "originator", "chatgpt-account-id", "anthropic-beta", "x-xai-token-auth", "x-grok-client-version", "content-type"} {
+		cacheKey += "\x00" + header.Get(name)
+	}
 	if status, cached, ok := hubCacheGet(cacheKey); ok {
 		c.JSON(http.StatusOK, apiCallResponse{StatusCode: status, Body: cached})
 		return
@@ -371,7 +386,9 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 		if provider == "antigravity" && method == http.MethodGet {
 			respBody = trimUserInfo(respBody)
 		}
-		hubCachePut(cacheKey, status, respBody)
+		if status >= 200 && status < 300 {
+			hubCachePut(cacheKey, status, respBody)
+		}
 		return hubAnswer{status: status, body: respBody}, nil
 	})
 	if errDo != nil {

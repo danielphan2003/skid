@@ -18,16 +18,18 @@ import (
 
 // KeyView is a key as the dashboard shows it: never its hash.
 type KeyView struct {
-	ID         string        `json:"id"`
-	Name       string        `json:"name,omitempty"`
-	Last4      string        `json:"last4"`
-	CreatedAt  time.Time     `json:"created_at"`
-	LastUsedAt *time.Time    `json:"last_used_at,omitempty"`
-	Disabled   bool          `json:"disabled"`
-	Scope      *Scope        `json:"scope,omitempty"`
-	Limits     Limits        `json:"limits"`
-	Machine    *Machine      `json:"machine,omitempty"`
-	Windows    []WindowUsage `json:"windows"`
+	ID         string     `json:"id"`
+	Name       string     `json:"name,omitempty"`
+	Last4      string     `json:"last4"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	Disabled   bool       `json:"disabled"`
+	// AdminDisabled: skid's admin turned the key off; its user cannot.
+	AdminDisabled bool          `json:"admin_disabled"`
+	Scope         *Scope        `json:"scope,omitempty"`
+	Limits        Limits        `json:"limits"`
+	Machine       *Machine      `json:"machine,omitempty"`
+	Windows       []WindowUsage `json:"windows"`
 }
 
 // UserView is a user as the dashboard shows them.
@@ -44,7 +46,7 @@ type UserView struct {
 }
 
 func (s *Store) keyView(k Key) KeyView {
-	v := KeyView{ID: k.ID, Name: k.Name, Last4: k.Last4, CreatedAt: k.CreatedAt, Disabled: k.Disabled,
+	v := KeyView{ID: k.ID, Name: k.Name, Last4: k.Last4, CreatedAt: k.CreatedAt, Disabled: k.Disabled, AdminDisabled: k.AdminDisabled,
 		Scope: k.Scope, Limits: k.Limits, Machine: k.Machine, Windows: s.KeyWindows(k.ID, k.Limits)}
 	if last := s.KeyLastUsed(k.ID); !last.IsZero() {
 		v.LastUsedAt = &last
@@ -181,7 +183,6 @@ var (
 	perEmailMinute = newLimiter(1, time.Minute)
 	perEmailDay    = newLimiter(10, 24*time.Hour)
 	perIPHour      = newLimiter(20, time.Hour)
-	perIPVerify    = newLimiter(30, time.Hour)
 	// sendMail is replaced in tests.
 	sendMail = func(to, link string) error {
 		m, err := mailerFromEnv()
@@ -199,7 +200,10 @@ var (
 // from a magic link, never a client key, except the machine report, which
 // takes the key it labels.
 func RegisterRoutes(engine *gin.Engine) {
-	g := engine.Group("/v1/skid")
+	g := engine.Group("/v1/skid", func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+		c.Next()
+	})
 	g.POST("/auth/email", requestSignIn)
 	g.POST("/auth/verify", verifySignIn)
 	g.PUT("/key/machine", reportMachine)
@@ -267,10 +271,6 @@ func verifySignIn(c *gin.Context) {
 	}
 	s := storeOr503(c)
 	if s == nil {
-		return
-	}
-	if !perIPVerify.allow(c.ClientIP(), time.Now()) {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many attempts, try again later"})
 		return
 	}
 	session, u, err := s.Redeem(body.Token)
@@ -550,7 +550,7 @@ func adminUpdateKey(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	k, err := s.UpdateKey(c.Param("id"), c.Param("keyId"), p)
+	k, err := s.UpdateKeyAsAdmin(c.Param("id"), c.Param("keyId"), p)
 	if err != nil {
 		writeErr(c, err)
 		return

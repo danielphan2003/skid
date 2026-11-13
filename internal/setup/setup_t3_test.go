@@ -7,7 +7,6 @@ package setup
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -16,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MoeForge/moego/base64"
 )
 
 const t3Redacted = "\u2022\u2022\u2022\u2022\u2022\u2022"
@@ -262,6 +263,22 @@ func TestSetupLabelsTheKeyWithTheMachine(t *testing.T) {
 		}
 		if !strings.Contains(out, "Machine:     "+label) {
 			t.Errorf("setup did not show the machine label:\n%s", out)
+		}
+	})
+}
+
+// An instance called antigravity that runs another driver is left alone.
+func TestSetupNeverOverwritesAnotherDriversInstance(t *testing.T) {
+	eachRunner(t, func(t *testing.T, r setupRunner) {
+		m := newMachine(t, allTools...)
+		write(t, m.t3Settings(), `{"providerInstances": {"antigravity": {"driver": "codex", "enabled": true}}}`+"\n")
+		if out, err := r.run(t, m, psKey); err != nil {
+			t.Fatalf("setup failed: %v\n%s", err, out)
+		}
+		instances := decodeJSON(t, read(t, m.t3Settings()))["providerInstances"].(map[string]any)
+		sameValue(t, "the codex instance", instances["antigravity"], map[string]any{"driver": "codex", "enabled": true})
+		if added, _ := instances["antigravity-skid"].(map[string]any); added == nil || added["driver"] != "antigravity" {
+			t.Fatalf("no antigravity-skid instance: %v", instances)
 		}
 	})
 }
