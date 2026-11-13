@@ -17,9 +17,13 @@ const testGoKey = "sk-go-test-key-never-listed"
 
 // goTestHandler registers two Go keys (one disabled), a key of another
 // openai-compatibility entry, and the router T3 Code's usage source calls.
-func goTestHandler(t *testing.T) (*gin.Engine, *coreauth.Manager) {
+func goTestHandler(t *testing.T, baseURL ...string) (*gin.Engine, *coreauth.Manager) {
 	t.Helper()
 	t.Setenv("MANAGEMENT_PASSWORD", "")
+	base := "https://opencode.ai/inference/go/openai/v1"
+	if len(baseURL) > 0 {
+		base = baseURL[0]
+	}
 	manager := coreauth.NewManager(nil, nil, nil)
 	registerAuthForLookupTest(t, manager, &coreauth.Auth{
 		ID:       "openai-compatibility:opencode-go:aaaaaaaaaaaa",
@@ -28,6 +32,7 @@ func goTestHandler(t *testing.T) (*gin.Engine, *coreauth.Manager) {
 		Status:   coreauth.StatusActive,
 		Attributes: map[string]string{
 			"api_key":      testGoKey,
+			"base_url":     base,
 			"compat_name":  "opencode-go",
 			"provider_key": opencodego.ProviderKey,
 			"source":       "config:opencode-go[aaaaaaaaaaaa]",
@@ -144,7 +149,7 @@ func TestOpenCodeGoUsageThroughAPICall(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	router, _ := goTestHandler(t)
+	router, _ := goTestHandler(t, upstream.URL+"/inference/go/openai/v1")
 	_, files := listFiles(t, router, "/v0/management/auth-files")
 	var index string
 	for _, file := range files {
