@@ -157,16 +157,22 @@ func (accessProvider) Authenticate(_ context.Context, r *http.Request) (*sdkacce
 	if store == nil {
 		return nil, sdkaccess.NewInvalidCredentialError()
 	}
+	refusedAny := false
 	for _, c := range candidates {
 		_, ok, refused := store.Lookup(c.value)
 		switch {
 		case refused:
-			return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "API key disabled", StatusCode: http.StatusForbidden}
+			refusedAny = true
 		case ok && (r.URL == nil || !UserRouteAllowed(r.Method, r.URL.Path)):
 			return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "this route is not available to user keys", StatusCode: http.StatusForbidden}
 		case ok:
 			return &sdkaccess.Result{Provider: AccessProviderType, Principal: c.value, Metadata: map[string]string{"source": c.source}}, nil
 		}
+	}
+	if refusedAny {
+		// A disabled or deleted user key, and no other user key: refused
+		// outright, so a copy left in config.yaml cannot get in.
+		return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "API key disabled", StatusCode: http.StatusForbidden}
 	}
 	return nil, sdkaccess.NewInvalidCredentialError()
 }
