@@ -104,7 +104,19 @@ websockets for Codex.
     itself;
   - replaces the providers earlier setups pointed at skid (`cliproxy`,
     `citadel*`), keeps everything else, keeps a `.bak-skid` copy of each file
-    from before its first run, and changes nothing on a rerun.
+    from before its first run, and changes nothing on a rerun;
+  - labels the key with the machine (`PUT /v1/skid/key/machine`), named the
+    way T3 Code names machines: the friendly host name (macOS ComputerName,
+    Linux `PRETTY_HOSTNAME`, then the host name; Windows `COMPUTERNAME`) and a
+    kind from the DMI chassis type, virtualization markers or the Apple model;
+  - when T3 Code is installed (`${T3CODE_HOME:-~/.t3}/userdata/settings.json`),
+    backs that file up (`settings.json.bak-skid-<UTC time>`), points every
+    `cliproxy` usage source on a skid URL at the client key instead of the
+    management key (once skid takes that key for the hub; a source is added
+    when there is none), and runs T3's Antigravity provider on skid
+    (`authMethod: gemini-api-key`, the key, `GOOGLE_GEMINI_BASE_URL`). T3 moves
+    a key written into `settings.json` into its own secret store; a rerun
+    compares the key with that store and changes nothing.
 
   With header-picked model scopes, each CLI then sees only its own models.
   The scripts hold no secret. Upstream code touched: one line in
@@ -140,6 +152,34 @@ websockets for Codex.
   Gemini models work without an `oauth-model-alias` entry. Upstream code
   touched: one fallback in `getRequestDetailsWithOptions`
   (`handlers_routing.go`).
+
+- Users with their own keys (`internal/skidusers/`, see
+  [docs/skid-users.md](docs/skid-users.md)). The admin creates users by email;
+  a user signs in with a link sent by email (`SKID_PANEL_URL`,
+  `SKID_SMTP_URL`, `SKID_MAIL_FROM`) and creates keys, each with its own model
+  scope, token quota (daily, weekly, monthly) and machine label, under a
+  ceiling the admin sets per user. Keys are stored only as SHA-256 hashes in
+  `skid-users.json` next to `config.yaml`; usage per key and model in
+  `skid-usage.json`. A key from `config.yaml`'s `api-keys` can be imported into
+  a user (it then leaves `config.yaml`), and a deleted key stays refused even if
+  a copy is left there. A user's key also reads the usage hub that T3 Code's
+  usage limits use (`GET /v0/management/auth-files`, `POST
+  /v0/management/api-call`), restricted to the accounts its models run on and to
+  the usage requests T3 makes, with skid building each request itself
+  (`internal/api/handlers/management/skid_hub.go`); every other management route
+  refuses it. Admin routes: `/v8/management/skid/*`; user routes: `/v1/skid/*`.
+  The dashboard (skid-panel) has a Users page and a `#/account` view for users.
+  Upstream code touched:
+
+  | File | Edit |
+  | --- | --- |
+  | `internal/access/config_access/provider.go` | register the user key provider first, always |
+  | `internal/config/api_key_model_scope.go` | `And`/`Also`: a scope that also requires the user's and key's scopes |
+  | `sdk/api/handlers/model_scope.go` | combine those scopes; refuse disabled keys and used-up quotas at the two choke points |
+  | `internal/api/server_routes.go` | open the store, add `/v1/skid/*` |
+  | `internal/api/server_management.go`, `server_management_v8.go` | the hub middleware before the management key check; the admin routes |
+  | `internal/api/server.go` | save usage when the server stops |
+  | `internal/api/middleware/request_logging.go` | never log `/v1/skid/*` bodies (sessions, new keys) |
 
 Everything else is upstream configuration:
 
@@ -263,7 +303,7 @@ git fetch --no-tags upstream tag v<upstream>      # never push upstream tags her
 git switch -c sync/upstream-v<upstream> origin/main
 git merge --no-ff -m "chore(upstream): merge CLIProxyAPI v<upstream>" v<upstream>
 go build ./...
-go test ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/... ./internal/setup/... ./internal/opencodego/...
+go test ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/... ./internal/setup/... ./internal/skidusers/... ./internal/opencodego/...
 go test -run OpenCodeGo ./internal/runtime/executor/
 ```
 

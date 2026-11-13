@@ -528,6 +528,10 @@ func shouldLogRequest(path string) bool {
 	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/v8/management") || strings.HasPrefix(path, "/management") {
 		return false
 	}
+	// skid: sign-in sessions and new user keys (internal/skidusers, FORK.md).
+	if strings.HasPrefix(path, "/v1/skid") {
+		return false
+	}
 
 	return true
 }

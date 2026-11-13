@@ -1,0 +1,214 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	proxyconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+)
+
+func useSkidStore(t *testing.T) *skidusers.Store {
+	t.Helper()
+	store, err := skidusers.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(skidusers.UseForTest(store))
+	return store
+}
+
+func skidUserKey(t *testing.T, store *skidusers.Store, email string, user skidusers.UserPatch, key skidusers.KeyPatch) (skidusers.User, skidusers.Key, string) {
+	t.Helper()
+	user.Email = &email
+	u, err := store.CreateUser(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, secret, err := store.CreateKey(u.ID, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u, k, secret
+}
+
+// Moving the last config key into a user must not leave skid open.
+func TestSkidUsersNeverLeaveTheProxyOpen(t *testing.T) {
+	store := useSkidStore(t)
+	server := newTestServerWithConfig(t, &proxyconfig.Config{})
+	if rr := serveScoped(server, http.MethodGet, "/v1/models", "", "", nil); rr.Code != http.StatusOK {
+		t.Fatalf("no keys anywhere, as upstream: status %d", rr.Code)
+	}
+	_, _, secret := skidUserKey(t, store, "a@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{})
+	if rr := serveScoped(server, http.MethodGet, "/v1/models", "", "", nil); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("a user exists and the request has no key: status %d", rr.Code)
+	}
+	if rr := serveScoped(server, http.MethodGet, "/v1/models", "not-a-key-at-all", "", nil); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("a wrong key: status %d", rr.Code)
+	}
+	if rr := serveScoped(server, http.MethodGet, "/v1/models", secret, "", nil); rr.Code != http.StatusOK {
+		t.Fatalf("the user's key: status %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestSkidUserKeysStayInTheirScopes(t *testing.T) {
+	store := useSkidStore(t)
+	server, calls := newModelScopeServerWithRules(t, []proxyconfig.APIKeyModelScope{
+		// The header rule still applies on top of the user's and the key's scope.
+		{Headers: map[string][]string{"user-agent": {"claude-cli/*"}}, Providers: []string{"anthropic"}},
+	})
+	// The admin lets the user use anything but OpenCode Go; the key narrows it to GPT and Claude.
+	_, _, secret := skidUserKey(t, store, "a@example.com",
+		skidusers.UserPatch{Scope: &skidusers.Scope{ExcludedProviders: []string{"opencode-go"}}},
+		skidusers.KeyPatch{Scope: &skidusers.Scope{Models: []string{"gpt-*", "claude-*", "opencode-go/*"}}})
+
+	rr := serveScoped(server, http.MethodGet, "/v1/models", secret, "", nil)
+	ids := listedIDs(t, rr.Body.Bytes())
+	for _, id := range []string{"gpt-6-luna", "claude-sonnet-5"} {
+		if !ids[id] {
+			t.Errorf("in-scope %s not listed: %v", id, ids)
+		}
+	}
+	for _, id := range []string{"gemini-3-flash", "opencode-go/glm-5.2"} {
+		if ids[id] {
+			t.Errorf("out-of-scope %s listed", id)
+		}
+	}
+
+	chat := func(model string, headers map[string]string) int {
+		return serveScoped(server, http.MethodPost, "/v1/chat/completions", secret,
+			`{"model":"`+model+`","messages":[{"role":"user","content":"hi"}]}`, headers).Code
+	}
+	if code := chat("gpt-6-luna", nil); code != http.StatusOK {
+		t.Fatalf("gpt-6-luna: %d", code)
+	}
+	for _, model := range []string{"gemini-3-flash", "opencode-go/glm-5.2"} {
+		if code := chat(model, nil); code != http.StatusNotFound {
+			t.Errorf("%s: %d, want the scope refusal", model, code)
+		}
+	}
+	// Claude Code's header rule allows only Anthropic models: GPT is refused.
+	if code := chat("gpt-6-luna", map[string]string{"User-Agent": "claude-cli/2.1.0"}); code != http.StatusNotFound {
+		t.Errorf("gpt-6-luna under the Claude Code rule: %d", code)
+	}
+	calls.take()
+}
+
+func TestSkidUserQuotaRefusesInEachAPIsShape(t *testing.T) {
+	store := useSkidStore(t)
+	server, calls := newModelScopeServer(t)
+	_, _, secret := skidUserKey(t, store, "a@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{Limits: &skidusers.Limits{Daily: 100}})
+	store.HandleUsage(context.Background(), coreusage.Record{APIKey: secret, Provider: "codex", Model: "gpt-6-luna", RequestedAt: time.Now(),
+		Detail: coreusage.Detail{InputTokens: 80, OutputTokens: 30, TotalTokens: 110}})
+
+	cases := []struct {
+		name, path, body, wantType string
+	}{
+		{"openai", "/v1/chat/completions", `{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}]}`, "insufficient_quota"},
+		{"responses", "/v1/responses", `{"model":"gpt-6-luna","input":"hi"}`, "insufficient_quota"},
+		{"anthropic", "/v1/messages", `{"model":"claude-sonnet-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, "rate_limit_error"},
+		{"gemini", "/v1beta/models/gemini-3-flash:generateContent", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, "RESOURCE_EXHAUSTED"},
+	}
+	for _, tc := range cases {
+		rr := serveScoped(server, http.MethodPost, tc.path, secret, tc.body, nil)
+		if rr.Code != http.StatusTooManyRequests || !strings.Contains(rr.Body.String(), tc.wantType) || !strings.Contains(rr.Body.String(), "daily token limit") {
+			t.Errorf("%s: status %d body %s", tc.name, rr.Code, rr.Body.String())
+		}
+	}
+	if got := calls.take(); len(got) != 0 {
+		t.Fatalf("a request over quota reached %v", got)
+	}
+	// The usage was recorded per model.
+	series, err := store.KeySeries(store.Users()[0].ID, "", "24h")
+	if err != nil || series.Total.Tokens() != 110 {
+		t.Fatalf("series = %+v %v", series.Total, err)
+	}
+}
+
+func TestSkidUserKeysCannotReachUnscopedRoutes(t *testing.T) {
+	store := useSkidStore(t)
+	server, _ := newModelScopeServer(t)
+	_, _, secret := skidUserKey(t, store, "a@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{})
+	for _, path := range []string{"/v1/realtime/client_secrets", "/v1/realtime/sessions", "/v1/alpha/search", "/backend-api/codex/alpha/search", "/v1/live"} {
+		rr := serveScoped(server, http.MethodPost, path, secret, `{}`, nil)
+		if rr.Code != http.StatusForbidden {
+			t.Errorf("%s with a user key: %d %s", path, rr.Code, rr.Body.String())
+		}
+	}
+}
+
+func TestSkidUserDeletedKeyIsRefusedEvenFromConfig(t *testing.T) {
+	store := useSkidStore(t)
+	server, _ := newModelScopeServer(t)
+	// The unscoped config key, imported, then deleted: the copy in config.yaml no longer works.
+	email := "a@example.com"
+	u, _ := store.CreateUser(skidusers.UserPatch{Email: &email})
+	k, err := store.ImportKey(u.ID, scopeUnscopedKey, skidusers.KeyPatch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := serveScoped(server, http.MethodGet, "/v1/models", scopeUnscopedKey, "", nil); rr.Code != http.StatusOK {
+		t.Fatalf("imported key: %d", rr.Code)
+	}
+	if err = store.DeleteKey(u.ID, k.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rr := serveScoped(server, http.MethodGet, "/v1/models", scopeUnscopedKey, "", nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("deleted key still in config.yaml: %d", rr.Code)
+	}
+	if rr := serveScoped(server, http.MethodGet, "/v1/models", scopeClaudeKey, "", nil); rr.Code != http.StatusOK {
+		t.Fatalf("other config keys keep working: %d", rr.Code)
+	}
+}
+
+// User keys reach only the routes that apply their scope and quota. A route
+// an upstream merge adds is refused until it is reviewed and allowed.
+func TestSkidUserKeysOnlyReachScopedRoutes(t *testing.T) {
+	store := useSkidStore(t)
+	server, _ := newModelScopeServer(t)
+	server.AttachWebsocketRoute("/v1/ws", http.NotFoundHandler())
+	server.wsAuthEnabled.Store(true)
+	_, _, secret := skidUserKey(t, store, "a@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{})
+
+	client := func(path string) bool {
+		for _, prefix := range []string{"/v1/", "/v1beta/", "/openai/", "/backend-api/", "/api/"} {
+			if strings.HasPrefix(path, prefix) {
+				return !strings.HasPrefix(path, "/v1/skid/")
+			}
+		}
+		return false
+	}
+	concrete := func(path string) string {
+		parts := strings.Split(path, "/")
+		for i, part := range parts {
+			if strings.HasPrefix(part, ":") || strings.HasPrefix(part, "*") {
+				parts[i] = "x"
+			}
+		}
+		return strings.Join(parts, "/")
+	}
+	seen := map[string]bool{}
+	for _, route := range server.engine.Routes() {
+		if !client(route.Path) {
+			continue
+		}
+		seen[route.Method+" "+route.Path] = true
+		path := concrete(route.Path)
+		allowed := skidusers.UserRouteAllowed(route.Method, path)
+		rr := serveScoped(server, route.Method, path, secret, `{}`, nil)
+		refused := rr.Code == http.StatusForbidden && strings.Contains(rr.Body.String(), "not available to user keys")
+		if allowed == refused {
+			t.Errorf("%s %s: allowed=%v, status %d %s", route.Method, route.Path, allowed, rr.Code, rr.Body.String())
+		}
+	}
+	for _, want := range []string{"GET /v1/models", "POST /v1/chat/completions", "POST /v1/messages", "POST /v1/responses",
+		"GET /v1/responses", "POST /v1beta/models/*action", "POST /backend-api/codex/responses", "GET /v1/ws", "POST /v1/realtime/client_secrets"} {
+		if !seen[want] {
+			t.Errorf("route %s is gone; review the user key allow-list", want)
+		}
+	}
+}

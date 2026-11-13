@@ -120,6 +120,11 @@ type machine struct {
 	dead      string
 	paths     struct{ claude, codex, opencode, key, plugin string }
 	real      bool // run the real CLIs from PATH instead of stubs
+	// hubRefuses makes the mock skid treat psKey as a key no user owns: the
+	// machine report and the usage hub refuse it.
+	hubRefuses bool
+	// machines are the machine reports the mock skid received.
+	machines []map[string]any
 
 	mu   sync.Mutex
 	seen []request
@@ -188,6 +193,28 @@ func newMachine(t *testing.T, tools ...string) *machine {
 		c.JSON(http.StatusOK, gin.H{"object": "list", "data": []gin.H{
 			{"id": psModel, "object": "model", "created": 1, "owned_by": "fake", "display_name": "Fake Model"}}})
 	})
+	engine.GET("/v0/management/auth-files", func(c *gin.Context) {
+		if m.hubRefuses || c.GetHeader("Authorization") != "Bearer "+psKey {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid management key"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"files": []gin.H{}})
+	})
+	engine.PUT("/v1/skid/key/machine", func(c *gin.Context) {
+		if m.hubRefuses || c.GetHeader("Authorization") != "Bearer "+psKey {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid key"})
+			return
+		}
+		var report map[string]any
+		if err := c.ShouldBindJSON(&report); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+			return
+		}
+		m.mu.Lock()
+		m.machines = append(m.machines, report)
+		m.mu.Unlock()
+		c.Status(http.StatusNoContent)
+	})
 	m.server = httptest.NewServer(engine)
 	t.Cleanup(m.server.Close)
 
@@ -246,7 +273,8 @@ func pathWithoutCLIs() string {
 }
 
 func (m *machine) env(key string) []string {
-	drop := map[string]bool{"SKID_API_KEY": true, "CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true,
+	// T3CODE_HOME would point the script at the real T3 Code settings.
+	drop := map[string]bool{"SKID_API_KEY": true, "CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true, "T3CODE_HOME": true, "XDG_CONFIG_HOME": true,
 		"HOME": true, "USERPROFILE": true, "HOMEDRIVE": true, "HOMEPATH": true, "PATH": true}
 	var env []string
 	for _, kv := range os.Environ() {
@@ -380,7 +408,7 @@ func sameValue(t *testing.T, what string, got, want any) {
 func (m *machine) snapshot(t *testing.T) map[string]string {
 	t.Helper()
 	snap := map[string]string{}
-	for _, dir := range []string{".config", ".claude", ".codex"} {
+	for _, dir := range []string{".config", ".claude", ".codex", ".t3"} {
 		err := filepath.WalkDir(filepath.Join(m.home, dir), func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if os.IsNotExist(err) {

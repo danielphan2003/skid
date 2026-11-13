@@ -5,7 +5,9 @@
 #
 # It points Claude Code, Codex and OpenCode at skid with this machine's client
 # key, and installs the opencode-cliproxy plugin so OpenCode lists skid's
-# models itself. skid decides which models each CLI sees. Safe to rerun.
+# models itself. It labels the key with this machine's name, and when T3 Code
+# is installed, its usage limits read skid with the key and its Antigravity
+# provider runs on skid. skid decides which models each CLI sees. Safe to rerun.
 #
 # The key comes from $env:SKID_API_KEY, else the key file below, else a
 # prompt. It is saved to ~\.config\skid\key (current user only) and never
@@ -90,6 +92,10 @@ $claudeSettingsPath = Join-Path $claudeDir 'settings.json'
 $opencodeConfigPath = Join-Path $opencodeDir 'opencode.json'
 $claudeSettings = Read-Json $claudeSettingsPath
 $opencodeConfig = Read-Json $opencodeConfigPath
+$t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $HOME '.t3' }
+$t3SettingsPath = Join-Path $t3Home 'userdata\settings.json'
+$t3Installed = (Test-Path -LiteralPath $t3SettingsPath) -and (Get-Item -LiteralPath $t3SettingsPath).Length -gt 0
+$t3Settings = if ($t3Installed) { Read-Json $t3SettingsPath } else { $null }
 
 function Set-Property($object, [string]$name, $value) {
   if ($object.PSObject.Properties[$name]) { $object.$name = $value } else { $object | Add-Member -NotePropertyName $name -NotePropertyValue $value }
@@ -189,4 +195,135 @@ Write-Host "  Claude Code: $claudeSettingsPath"
 Write-Host "  Codex:       $codexConfigPath"
 Write-Host "  OpenCode:    $opencodeConfigPath (provider skid, plugin opencode-cliproxy <% .PluginCommit %>)"
 Write-Host "  Key:         $keyFile"
+
+# 7. Label the key with this machine, the way T3 Code names machines: the
+# computer name and a kind icon. A label the key's owner set stays.
+$machineLabel = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { [Environment]::MachineName }
+$machineKind = ''
+try {
+  $system = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+  $vendor = "$($system.Manufacturer) $($system.Model)".ToLowerInvariant()
+  $markers = 'qemu', 'kvm', 'bochs', 'vmware', 'virtualbox', 'innotek', 'xen', 'parallels', 'amazon ec2', 'google compute engine',
+    'digitalocean', 'hetzner', 'linode', 'vultr', 'scaleway', 'openstack', 'cloud', 'virtual machine'
+  if ($markers | Where-Object { $vendor.Contains($_) }) { $machineKind = 'cloud' }
+  else {
+    $chassis = [string]((Get-CimInstance -ClassName Win32_SystemEnclosure -ErrorAction Stop | Select-Object -First 1).ChassisTypes | Select-Object -First 1)
+    if (@('3', '4', '5', '6', '7', '13', '15', '16', '35') -contains $chassis) { $machineKind = 'desktop' }
+    elseif (@('8', '9', '10', '14', '31', '32') -contains $chassis) { $machineKind = 'laptop' }
+    elseif (@('17', '18', '19', '20', '21', '22', '23', '24', '28') -contains $chassis) { $machineKind = 'server' }
+  }
+} catch { }
+if ($machineLabel.Length -gt 80) { $machineLabel = $machineLabel.Substring(0, 80) }
+$machineReported = $false
+try {
+  $machineBody = [pscustomobject][ordered]@{ label = $machineLabel; kind = $machineKind } | ConvertTo-Json -Compress
+  $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Method Put -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($machineBody)) `
+    -Headers @{ Authorization = "Bearer $((Read-Text $keyFile).Trim())" } -Uri "$url/v1/skid/key/machine"
+  $machineReported = $true
+  $shown = if ($machineKind) { "$machineLabel ($machineKind)" } else { $machineLabel }
+  Write-Host "  Machine:     $shown"
+} catch { }
+
+# 8. T3 Code, when it is installed: its usage limits read skid with this key
+# instead of the management key, and its Antigravity provider runs on skid.
+# T3 moves a key written into settings.json into its own secret store.
+if ($t3Installed) {
+  $key = (Read-Text $keyFile).Trim()
+  # The usage hub takes the key only once it is a skid user's key, which is
+  # when skid took the machine report above.
+  $hubTakesKey = $machineReported
+  $secretsDir = Join-Path (Split-Path $t3SettingsPath) 'secrets'
+  function B64Url([string]$s) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s)).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+  # T3 keeps a moved secret in secrets\<name>.bin; the key is unchanged when it matches.
+  function Stored([string]$name) {
+    $p = Join-Path $secretsDir "$name.bin"
+    (Test-Path -LiteralPath $p) -and ([Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) -ceq [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($key)))
+  }
+  # The key is in place when the field holds it, or when T3 moved it to its
+  # secret store and left the redacted marker (or nothing) behind.
+  function Current($value, [string]$name) {
+    if ($value -is [string] -and $value -ceq $key) { return $true }
+    $redacted = [string][char]0x2022 * 6
+    ($null -eq $value -or ($value -is [string] -and ($value -eq '' -or $value -ceq $redacted))) -and (Stored $name)
+  }
+  function Origin([string]$u) {
+    try {
+      $x = [Uri]$u.Trim()
+      if (-not $x.IsAbsoluteUri) { return $null }
+      "$($x.Scheme)://$($x.Host.ToLowerInvariant()):$($x.Port)"
+    } catch { $null }
+  }
+  $ours = @(@($urls) + $url | ForEach-Object { Origin $_ })
+  $before = $t3Settings | ConvertTo-Json -Depth 32 -Compress
+  $notes = @()
+  if ($hubTakesKey) {
+    if (-not $t3Settings.PSObject.Properties['usageLimitSources']) { Set-Property $t3Settings 'usageLimitSources' ([pscustomobject]@{}) }
+    $sources = $t3Settings.usageLimitSources
+    $mine = @($sources.PSObject.Properties | Where-Object {
+        $v = $_.Value
+        $v -is [pscustomobject] -and $v.PSObject.Properties['kind'] -and $v.kind -eq 'cliproxy' -and $v.PSObject.Properties['url'] -and ($ours -contains (Origin ([string]$v.url)))
+      })
+    foreach ($p in $mine) {
+      $current = if ($p.Value.PSObject.Properties['managementKey']) { $p.Value.managementKey } else { $null }
+      if (-not (Current $current "usage-limit-source-$(B64Url $p.Name)")) {
+        Set-Property $p.Value 'managementKey' $key
+      }
+    }
+    if (-not $mine) {
+      $id = 'skid'
+      while ($sources.PSObject.Properties[$id]) { $id += '-2' }
+      Set-Property $sources $id ([pscustomobject][ordered]@{ kind = 'cliproxy'; label = 'skid'; url = $url; managementKey = $key; enabled = $true })
+    }
+    $notes += 'usage limits read skid with this key'
+  } else {
+    $notes += "usage limits unchanged: skid does not take this key for usage yet (ask skid's admin), rerun this after"
+  }
+  if (-not $t3Settings.PSObject.Properties['providerInstances']) { Set-Property $t3Settings 'providerInstances' ([pscustomobject]@{}) }
+  $instances = $t3Settings.providerInstances
+  $name = 'antigravity'
+  $isAntigravity = { param($v) $v -is [pscustomobject] -and $v.PSObject.Properties['driver'] -and $v.driver -eq 'antigravity' }
+  if (-not ($instances.PSObject.Properties[$name] -and (& $isAntigravity $instances.$name))) {
+    $other = @($instances.PSObject.Properties | Where-Object { & $isAntigravity $_.Value } | Select-Object -First 1)
+    if ($other) { $name = $other[0].Name }
+    else {
+      # A new instance, never over one of another driver.
+      while ($instances.PSObject.Properties[$name]) { $name += '-skid' }
+    }
+  }
+  if (-not ($instances.PSObject.Properties[$name] -and $instances.$name -is [pscustomobject])) { Set-Property $instances $name ([pscustomobject]@{}) }
+  $inst = $instances.$name
+  # First pointed at skid when its base URL is not skid's yet.
+  $first = -not ($inst.PSObject.Properties['environment'] -and @($inst.environment | Where-Object {
+        $_ -is [pscustomobject] -and $_.PSObject.Properties['name'] -and $_.name -eq 'GOOGLE_GEMINI_BASE_URL' -and $_.PSObject.Properties['value'] -and $_.value -eq $url
+      }).Count -gt 0)
+  Set-Property $inst 'driver' 'antigravity'
+  if (-not $inst.PSObject.Properties['displayName']) { Set-Property $inst 'displayName' 'Antigravity' }
+  # Turned on when first pointed at skid; a later rerun leaves the switch alone.
+  if ($first) { Set-Property $inst 'enabled' $true }
+  if (-not ($inst.PSObject.Properties['config'] -and $inst.config -is [pscustomobject])) { Set-Property $inst 'config' ([pscustomobject]@{}) }
+  Set-Property $inst.config 'authMethod' 'gemini-api-key'
+  $currentKey = if ($inst.config.PSObject.Properties['apiKey']) { $inst.config.apiKey } else { $null }
+  if (-not (Current $currentKey "provider-config-$(B64Url $name)-$(B64Url 'antigravity')-$(B64Url 'apiKey')")) {
+    Set-Property $inst.config 'apiKey' $key
+  }
+  $environment = @()
+  if ($inst.PSObject.Properties['environment']) { $environment = @($inst.environment) }
+  $isBaseUrl = { param($v) $v -is [pscustomobject] -and $v.PSObject.Properties['name'] -and $v.name -eq 'GOOGLE_GEMINI_BASE_URL' }
+  $baseUrls = @($environment | Where-Object { & $isBaseUrl $_ })
+  $current = $baseUrls.Count -eq 1 -and $baseUrls[0].PSObject.Properties['value'] -and $baseUrls[0].value -ceq $url -and
+    $baseUrls[0].PSObject.Properties['sensitive'] -and $baseUrls[0].sensitive -eq $false
+  if (-not $current) {
+    $kept = @($environment | Where-Object { -not (& $isBaseUrl $_) })
+    Set-Property $inst 'environment' @($kept + [pscustomobject][ordered]@{ name = 'GOOGLE_GEMINI_BASE_URL'; value = $url; sensitive = $false })
+  }
+  $notes += 'Antigravity runs on skid'
+  if (($t3Settings | ConvertTo-Json -Depth 32 -Compress) -cne $before) {
+    $backup = "$t3SettingsPath.bak-skid-$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))"
+    Copy-Item -LiteralPath $t3SettingsPath -Destination $backup
+    Write-Json $t3SettingsPath $t3Settings
+    $notes += "backup $backup"
+  }
+  Remove-Variable key
+  Write-Host "  T3 Code:     $t3SettingsPath ($($notes -join '; '))"
+}
 }

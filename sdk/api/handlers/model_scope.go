@@ -19,6 +19,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
@@ -39,11 +40,21 @@ func (h *BaseAPIHandler) ginModelScope(c *gin.Context) *internalconfig.APIKeyMod
 }
 
 func (h *BaseAPIHandler) modelScopeFor(key string, header http.Header) *internalconfig.APIKeyModelScope {
-	cfg := h.CurrentConfig()
-	if cfg == nil || len(cfg.APIKeyModelScopes) == 0 {
-		return nil
+	var scope *internalconfig.APIKeyModelScope
+	if cfg := h.CurrentConfig(); cfg != nil && len(cfg.APIKeyModelScopes) > 0 {
+		scope = cfg.ModelScopeFor(key, header)
 	}
-	return cfg.ModelScopeFor(key, header)
+	// A skid user's key also stays within its user's and its own scope. A key
+	// disabled or deleted after the request was let in allows no model, so a
+	// race with its revocation never lifts those scopes.
+	grant, ok, refused := skidusers.Default().Lookup(key)
+	switch {
+	case refused:
+		return scope.And(denyAllScope)
+	case ok && (grant.UserScope != nil || grant.KeyScope != nil):
+		scope = scope.And(grant.UserScope, grant.KeyScope)
+	}
+	return scope
 }
 
 // scopeAllowsProvider reports whether model may be served by provider. owned_by
@@ -85,6 +96,9 @@ func scopeAllowsModel(scope *internalconfig.APIKeyModelScope, model, listedOwned
 // scopeExecutionProviders keeps the providers the request may use
 // for model and refuses the request when none remain.
 func (h *BaseAPIHandler) scopeExecutionProviders(ctx context.Context, entryProtocol string, providers []string, model string) ([]string, *interfaces.ErrorMessage) {
+	if errMsg := userKeyGate(ctx, entryProtocol); errMsg != nil {
+		return nil, errMsg
+	}
 	scope := h.requestModelScope(ctx)
 	if scope == nil {
 		return providers, nil
@@ -105,6 +119,9 @@ func (h *BaseAPIHandler) scopeExecutionProviders(ctx context.Context, entryProto
 // checkPluginExecutorScope applies the request's scope to a plugin executor
 // route, treating the plugin ID as the provider.
 func (h *BaseAPIHandler) checkPluginExecutorScope(ctx context.Context, entryProtocol, pluginID, model string) *interfaces.ErrorMessage {
+	if errMsg := userKeyGate(ctx, entryProtocol); errMsg != nil {
+		return errMsg
+	}
 	scope := h.requestModelScope(ctx)
 	if scope == nil || scope.Allows(pluginID, "", thinking.ParseSuffix(model).ModelName) {
 		return nil
@@ -152,8 +169,16 @@ func modelScopeRefusal(scope *internalconfig.APIKeyModelScope, entryProtocol, mo
 // scopeTargetsOpenCodeGo reports whether the scope names OpenCode Go as one of
 // its providers, so its requests come from an OpenCode Go client.
 func scopeTargetsOpenCodeGo(scope *internalconfig.APIKeyModelScope) bool {
+	if scope == nil {
+		return false
+	}
 	for _, pattern := range scope.Providers {
 		if strings.EqualFold(strings.TrimSpace(pattern), "opencode-go") {
+			return true
+		}
+	}
+	for _, also := range scope.Also() {
+		if scopeTargetsOpenCodeGo(also) {
 			return true
 		}
 	}
