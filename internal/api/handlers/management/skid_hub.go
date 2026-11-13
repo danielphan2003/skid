@@ -375,7 +375,9 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 	}
 
 	header := hubHeaders(provider, auth)
-	cacheKey := auth.ID + "\x00" + method + "\x00" + target.String()
+	// One key per usage request however its URL is spelled (host case, an
+	// empty "?"), so no spelling skips the cache.
+	cacheKey := auth.ID + "\x00" + method + "\x00" + strings.ToLower(target.Hostname()) + target.EscapedPath() + "?" + target.RawQuery
 	if status, cached, ok := hubCacheGet(cacheKey); ok {
 		c.JSON(http.StatusOK, apiCallResponse{StatusCode: status, Body: cached})
 		return

@@ -319,3 +319,21 @@ func TestHubKeepsUserKeysOffOtherRoutesWithoutBanning(t *testing.T) {
 		t.Fatalf("disabled key = %d", rec.Code)
 	}
 }
+
+func TestHubCacheIgnoresURLSpelling(t *testing.T) {
+	router, secret, recorder, _ := hubTestRouter(t)
+	var agIndex string
+	for _, f := range hubFiles(t, router, secret) {
+		if f["provider"] == "antigravity" {
+			agIndex = f["auth_index"].(string)
+		}
+	}
+	for _, spelling := range []string{hubGoogleProfile, "https://WWW.googleapis.com/oauth2/v2/userinfo", hubGoogleProfile + "?"} {
+		if rec := hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(agIndex, http.MethodGet, spelling, nil, "")); rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", spelling, rec.Code, rec.Body.String())
+		}
+	}
+	if n := recorder.count(); n != 1 {
+		t.Fatalf("three spellings of one usage request reached the provider %d times", n)
+	}
+}

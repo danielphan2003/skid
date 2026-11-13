@@ -275,7 +275,9 @@ if name is None:
         name += "-skid"
 inst = instances.setdefault(name, {})
 before = json.dumps(inst, sort_keys=True)
-first = inst.get("driver") != "antigravity" or not isinstance(inst.get("config"), dict) or inst["config"].get("authMethod") != "gemini-api-key"
+# First pointed at skid when its base URL is not skid's yet.
+first = not any(isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL" and v.get("value") == url
+                for v in (inst.get("environment") if isinstance(inst.get("environment"), list) else []))
 inst["driver"] = "antigravity"
 inst.setdefault("displayName", "Antigravity")
 if first:

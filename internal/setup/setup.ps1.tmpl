@@ -292,8 +292,10 @@ if ($t3Installed) {
   }
   if (-not ($instances.PSObject.Properties[$name] -and $instances.$name -is [pscustomobject])) { Set-Property $instances $name ([pscustomobject]@{}) }
   $inst = $instances.$name
-  $first = -not ($inst.PSObject.Properties['driver'] -and $inst.driver -eq 'antigravity' -and $inst.PSObject.Properties['config'] -and
-    $inst.config -is [pscustomobject] -and $inst.config.PSObject.Properties['authMethod'] -and $inst.config.authMethod -eq 'gemini-api-key')
+  # First pointed at skid when its base URL is not skid's yet.
+  $first = -not ($inst.PSObject.Properties['environment'] -and @($inst.environment | Where-Object {
+        $_ -is [pscustomobject] -and $_.PSObject.Properties['name'] -and $_.name -eq 'GOOGLE_GEMINI_BASE_URL' -and $_.PSObject.Properties['value'] -and $_.value -eq $url
+      }).Count -gt 0)
   Set-Property $inst 'driver' 'antigravity'
   if (-not $inst.PSObject.Properties['displayName']) { Set-Property $inst 'displayName' 'Antigravity' }
   # Turned on when first pointed at skid; a later rerun leaves the switch alone.
