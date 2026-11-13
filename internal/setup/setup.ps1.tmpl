@@ -90,6 +90,10 @@ $claudeSettingsPath = Join-Path $claudeDir 'settings.json'
 $opencodeConfigPath = Join-Path $opencodeDir 'opencode.json'
 $claudeSettings = Read-Json $claudeSettingsPath
 $opencodeConfig = Read-Json $opencodeConfigPath
+$t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $HOME '.t3' }
+$t3SettingsPath = Join-Path $t3Home 'userdata\settings.json'
+$t3Installed = (Test-Path -LiteralPath $t3SettingsPath) -and (Get-Item -LiteralPath $t3SettingsPath).Length -gt 0
+$t3Settings = if ($t3Installed) { Read-Json $t3SettingsPath } else { $null }
 
 function Set-Property($object, [string]$name, $value) {
   if ($object.PSObject.Properties[$name]) { $object.$name = $value } else { $object | Add-Member -NotePropertyName $name -NotePropertyValue $value }
@@ -189,4 +193,94 @@ Write-Host "  Claude Code: $claudeSettingsPath"
 Write-Host "  Codex:       $codexConfigPath"
 Write-Host "  OpenCode:    $opencodeConfigPath (provider skid, plugin opencode-cliproxy <% .PluginCommit %>)"
 Write-Host "  Key:         $keyFile"
+
+# 7. T3 Code, when it is installed: its usage limits read skid with this key
+# instead of the management key, and its Antigravity provider runs on skid.
+# T3 moves a key written into settings.json into its own secret store.
+if ($t3Installed) {
+  $key = (Read-Text $keyFile).Trim()
+  # The usage hub takes the key only once skid knows whose key it is.
+  $hubTakesKey = $false
+  try {
+    $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Headers @{ Authorization = "Bearer $key" } -Uri "$url/v0/management/auth-files"
+    $hubTakesKey = $true
+  } catch { }
+  $secretsDir = Join-Path (Split-Path $t3SettingsPath) 'secrets'
+  function B64Url([string]$s) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s)).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+  # T3 keeps a moved secret in secrets\<name>.bin; the key is unchanged when it matches.
+  function Stored([string]$name) {
+    $p = Join-Path $secretsDir "$name.bin"
+    (Test-Path -LiteralPath $p) -and ((Read-Text $p) -ceq $key)
+  }
+  function Origin([string]$u) {
+    try {
+      $x = [Uri]$u.Trim()
+      if (-not $x.IsAbsoluteUri) { return $null }
+      "$($x.Scheme)://$($x.Host.ToLowerInvariant()):$($x.Port)"
+    } catch { $null }
+  }
+  $ours = @(@($urls) + $url | ForEach-Object { Origin $_ })
+  $before = $t3Settings | ConvertTo-Json -Depth 32 -Compress
+  $notes = @()
+  if ($hubTakesKey) {
+    if (-not $t3Settings.PSObject.Properties['usageLimitSources']) { Set-Property $t3Settings 'usageLimitSources' ([pscustomobject]@{}) }
+    $sources = $t3Settings.usageLimitSources
+    $mine = @($sources.PSObject.Properties | Where-Object {
+        $v = $_.Value
+        $v -is [pscustomobject] -and $v.PSObject.Properties['kind'] -and $v.kind -eq 'cliproxy' -and $v.PSObject.Properties['url'] -and ($ours -contains (Origin ([string]$v.url)))
+      })
+    foreach ($p in $mine) {
+      $current = if ($p.Value.PSObject.Properties['managementKey']) { $p.Value.managementKey } else { $null }
+      if (-not (Stored "usage-limit-source-$(B64Url $p.Name)") -and -not ($current -is [string] -and $current -ceq $key)) {
+        Set-Property $p.Value 'managementKey' $key
+      }
+    }
+    if (-not $mine) {
+      $id = 'skid'
+      while ($sources.PSObject.Properties[$id]) { $id += '-2' }
+      Set-Property $sources $id ([pscustomobject][ordered]@{ kind = 'cliproxy'; label = 'skid'; url = $url; managementKey = $key; enabled = $true })
+    }
+    $notes += 'usage limits read skid with this key'
+  } else {
+    $notes += "usage limits unchanged: skid does not take this key for usage yet (ask skid's admin), rerun this after"
+  }
+  if (-not $t3Settings.PSObject.Properties['providerInstances']) { Set-Property $t3Settings 'providerInstances' ([pscustomobject]@{}) }
+  $instances = $t3Settings.providerInstances
+  $name = 'antigravity'
+  $isAntigravity = { param($v) $v -is [pscustomobject] -and $v.PSObject.Properties['driver'] -and $v.driver -eq 'antigravity' }
+  if (-not ($instances.PSObject.Properties[$name] -and (& $isAntigravity $instances.$name))) {
+    $other = @($instances.PSObject.Properties | Where-Object { & $isAntigravity $_.Value } | Select-Object -First 1)
+    if ($other) { $name = $other[0].Name }
+  }
+  if (-not ($instances.PSObject.Properties[$name] -and $instances.$name -is [pscustomobject])) { Set-Property $instances $name ([pscustomobject]@{}) }
+  $inst = $instances.$name
+  Set-Property $inst 'driver' 'antigravity'
+  if (-not $inst.PSObject.Properties['displayName']) { Set-Property $inst 'displayName' 'Antigravity' }
+  Set-Property $inst 'enabled' $true
+  if (-not ($inst.PSObject.Properties['config'] -and $inst.config -is [pscustomobject])) { Set-Property $inst 'config' ([pscustomobject]@{}) }
+  Set-Property $inst.config 'authMethod' 'gemini-api-key'
+  $currentKey = if ($inst.config.PSObject.Properties['apiKey']) { $inst.config.apiKey } else { $null }
+  if (-not (Stored "provider-config-$(B64Url $name)-$(B64Url 'antigravity')-$(B64Url 'apiKey')") -and -not ($currentKey -is [string] -and $currentKey -ceq $key)) {
+    Set-Property $inst.config 'apiKey' $key
+  }
+  $environment = @()
+  if ($inst.PSObject.Properties['environment']) { $environment = @($inst.environment) }
+  $isBaseUrl = { param($v) $v -is [pscustomobject] -and $v.PSObject.Properties['name'] -and $v.name -eq 'GOOGLE_GEMINI_BASE_URL' }
+  $baseUrls = @($environment | Where-Object { & $isBaseUrl $_ })
+  $current = $baseUrls.Count -eq 1 -and $baseUrls[0].PSObject.Properties['value'] -and $baseUrls[0].value -ceq $url -and
+    $baseUrls[0].PSObject.Properties['sensitive'] -and $baseUrls[0].sensitive -eq $false
+  if (-not $current) {
+    $kept = @($environment | Where-Object { -not (& $isBaseUrl $_) })
+    Set-Property $inst 'environment' @($kept + [pscustomobject][ordered]@{ name = 'GOOGLE_GEMINI_BASE_URL'; value = $url; sensitive = $false })
+  }
+  $notes += 'Antigravity runs on skid'
+  if (($t3Settings | ConvertTo-Json -Depth 32 -Compress) -cne $before) {
+    $backup = "$t3SettingsPath.bak-skid-$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))"
+    Copy-Item -LiteralPath $t3SettingsPath -Destination $backup
+    Write-Json $t3SettingsPath $t3Settings
+    $notes += "backup $backup"
+  }
+  Remove-Variable key
+  Write-Host "  T3 Code:     $t3SettingsPath ($($notes -join '; '))"
+}
 }

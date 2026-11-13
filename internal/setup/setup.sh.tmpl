@@ -6,7 +6,9 @@
 #
 # It points Claude Code, Codex and OpenCode at skid with this machine's client
 # key, and installs the opencode-cliproxy plugin so OpenCode lists skid's
-# models itself. skid decides which models each CLI sees. Safe to rerun.
+# models itself. When T3 Code is installed, its usage limits read skid with the
+# key and its Antigravity provider runs on skid. skid decides which models each
+# CLI sees. Safe to rerun.
 #
 # The key comes from $SKID_API_KEY, else the key file below, else a prompt.
 # It is saved to ~/.config/skid/key (0600) and never printed.
@@ -18,6 +20,7 @@ keyfile=$config/skid/key
 claude_dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 codex_dir=${CODEX_HOME:-$HOME/.codex}
 opencode_dir=$config/opencode
+t3_settings=${T3CODE_HOME:-$HOME/.t3}/userdata/settings.json
 
 die() { echo "skid setup: $*" >&2; exit 1; }
 
@@ -56,7 +59,7 @@ echo "skid setup: using $url"
 
 # 3. Read every config first, so a file this cannot parse stops the run
 # before anything is written.
-python3 -I - "$claude_dir/settings.json" "$opencode_dir/opencode.json" <<'PY'
+python3 -I - "$claude_dir/settings.json" "$opencode_dir/opencode.json" "$t3_settings" <<'PY'
 import json, os, sys
 for path in sys.argv[1:]:
     if os.path.exists(path) and os.path.getsize(path) > 0:
@@ -152,3 +155,82 @@ echo "  Claude Code: $claude_dir/settings.json"
 echo "  Codex:       $codex_dir/config.toml"
 echo "  OpenCode:    $opencode_dir/opencode.json (provider skid, plugin opencode-cliproxy <% .PluginCommit %>)"
 echo "  Key:         $keyfile"
+
+# 7. T3 Code, when it is installed: its usage limits read skid with this key
+# instead of the management key, and its Antigravity provider runs on skid.
+# T3 moves a key written into settings.json into its own secret store.
+if [[ -s $t3_settings ]]; then
+  # The usage hub takes the key only once skid knows whose key it is.
+  hub=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 20 \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(<"$keyfile")") "$url/v0/management/auth-files" 2>/dev/null || true)
+  python3 -I - "$t3_settings" "$url" "$keyfile" "$hub" "${urls[@]}" <<'PY'
+import base64, json, os, sys, time
+from urllib.parse import urlsplit
+path, url, keyfile, hub, urls = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+key = open(keyfile).read().strip()
+s = json.load(open(path))
+secrets = os.path.join(os.path.dirname(path), "secrets")
+def b64(v):
+    return base64.urlsafe_b64encode(v.encode()).decode().rstrip("=")
+def stored(name):
+    # T3 keeps a moved secret in secrets/<name>.bin; the key is unchanged when it matches.
+    try:
+        return open(os.path.join(secrets, name + ".bin")).read() == key
+    except OSError:
+        return False
+def origin(u):
+    try:
+        p = urlsplit(u.strip())
+        port = p.port or {"http": 80, "https": 443}.get(p.scheme)
+        return f"{p.scheme}://{(p.hostname or '').lower()}:{port}"
+    except ValueError:
+        return None
+ours = {origin(u) for u in urls + [url]}
+changed, notes = False, []
+if hub == "200":
+    sources = s.setdefault("usageLimitSources", {})
+    mine = [i for i, v in sources.items() if isinstance(v, dict) and v.get("kind") == "cliproxy" and origin(str(v.get("url", ""))) in ours]
+    for i in mine:
+        if not stored("usage-limit-source-" + b64(i)) and sources[i].get("managementKey") != key:
+            sources[i]["managementKey"] = key
+            changed = True
+    if not mine:
+        i = "skid"
+        while i in sources:
+            i += "-2"
+        sources[i] = {"kind": "cliproxy", "label": "skid", "url": url, "managementKey": key, "enabled": True}
+        changed = True
+    notes.append("usage limits read skid with this key")
+else:
+    notes.append("usage limits unchanged: skid does not take this key for usage yet (ask skid's admin), rerun this after")
+instances = s.setdefault("providerInstances", {})
+name = "antigravity"
+if not isinstance(instances.get(name), dict) or instances[name].get("driver") != "antigravity":
+    name = next((i for i, v in instances.items() if isinstance(v, dict) and v.get("driver") == "antigravity"), name)
+inst = instances.setdefault(name, {})
+before = json.dumps(inst, sort_keys=True)
+inst["driver"] = "antigravity"
+inst.setdefault("displayName", "Antigravity")
+inst["enabled"] = True
+config = inst["config"] if isinstance(inst.get("config"), dict) else {}
+inst["config"] = config
+config["authMethod"] = "gemini-api-key"
+if not stored(f"provider-config-{b64(name)}-{b64('antigravity')}-{b64('apiKey')}") and config.get("apiKey") != key:
+    config["apiKey"] = key
+env = [v for v in inst.get("environment", []) if not (isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL")]
+inst["environment"] = env + [{"name": "GOOGLE_GEMINI_BASE_URL", "value": url, "sensitive": False}]
+if json.dumps(inst, sort_keys=True) != before:
+    changed = True
+notes.append("Antigravity runs on skid")
+if changed:
+    backup = path + ".bak-skid-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    with open(path, "rb") as src, open(backup, "wb") as dst:
+        dst.write(src.read())
+    with open(path + ".tmp", "w") as f:
+        json.dump(s, f, indent=2)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+    notes.append("backup " + backup)
+print("  T3 Code:     " + path + " (" + "; ".join(notes) + ")")
+PY
+fi
