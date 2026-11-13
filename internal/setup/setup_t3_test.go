@@ -299,3 +299,25 @@ func TestSetupCorrectsAWrongInlineKey(t *testing.T) {
 		}
 	})
 }
+
+// A rerun leaves T3's Antigravity switch as the user set it.
+func TestSetupKeepsAntigravityTurnedOff(t *testing.T) {
+	eachRunner(t, func(t *testing.T, r setupRunner) {
+		m := newMachine(t, allTools...)
+		write(t, m.t3Settings(), "{}\n")
+		if out, err := r.run(t, m, psKey); err != nil {
+			t.Fatalf("setup failed: %v\n%s", err, out)
+		}
+		m.moveT3Secrets(t)
+		s := decodeJSON(t, read(t, m.t3Settings()))
+		s["providerInstances"].(map[string]any)["antigravity"].(map[string]any)["enabled"] = false
+		write(t, m.t3Settings(), mustJSON(t, s))
+		if out, err := r.run(t, m, psKey); err != nil {
+			t.Fatalf("rerun failed: %v\n%s", err, out)
+		}
+		got := decodeJSON(t, read(t, m.t3Settings()))["providerInstances"].(map[string]any)["antigravity"].(map[string]any)
+		if got["enabled"] != false {
+			t.Fatalf("the rerun turned Antigravity back on: %v", got)
+		}
+	})
+}

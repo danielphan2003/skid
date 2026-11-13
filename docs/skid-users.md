@@ -61,8 +61,8 @@ usage queue is not drained first.
 `skid-users.json` (users, key hashes, deleted key hashes, sessions) and
 `skid-usage.json` (hourly usage per key and model, kept 35 days) sit next to
 `config.yaml`, mode 0600. Back them up with it. Usage is saved every 30
-seconds. If `skid-users.json` cannot be read, user keys are refused and skid
-does not fall back to letting requests in.
+seconds. If either file cannot be read, user keys are refused and skid does not
+fall back to letting requests in.
 
 With no user and no key in `config.yaml`'s `api-keys`, skid lets every request
 in, as upstream does, unless `SKID_PANEL_URL` or `SKID_REQUIRE_KEY` is set.
@@ -99,7 +99,7 @@ Under `/v1/skid`, outside the client-key middleware. Requests take
 | `POST /auth/logout` | | 204 |
 | `GET /me` | | `{"user": UserView}` |
 | `GET /models` | | `{"models": [{"id", "owned_by", "providers"}]}`: the models the user's scope allows |
-| `POST /keys` | `KeyPatch` | 201 `{"key": KeyView, "secret"}`; the secret is shown only here |
+| `POST /keys` | `KeyPatch` | 201 `{"key": KeyView, "secret"}`; the secret is shown only here. At most 20 new keys an hour and 50 keys in all. |
 | `PATCH /keys/:id` | `KeyPatch` | `{"key": KeyView}` |
 | `DELETE /keys/:id` | | 204 |
 | `GET /usage?range=24h\|7d\|30d[&key=<id>]` | | `Series`, all the user's keys (deleted ones too) or one |
@@ -170,7 +170,11 @@ to a usage host. The one exception is OpenCode Go under
 `SKID_T3_OPENCODE_GO_AS_XAI`, whose key reaches only Go's own usage endpoint,
 as for the admin. The hub ignores `allow-remote`: a user key reads usage from
 anywhere skid is reachable. It honors an `access.model-scopes` rule that names
-the key, but not rules picked by headers alone (T3 sends its own headers). The setup script switches T3's skid usage source from the
+the key, but not rules picked by headers alone (T3 sends its own headers) or a
+catch-all rule (with neither keys nor headers), which Claude Code's header rule
+usually comes before: the hub may list an account that one of the key's CLIs
+cannot use. A Codex usage answer includes the account's email, as `auth-files`
+does. The setup script switches T3's skid usage source from the
 management key to the machine's key once skid accepts that key for the hub.
 
 ## Moving an existing setup over

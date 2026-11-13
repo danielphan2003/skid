@@ -183,6 +183,9 @@ var (
 	perEmailMinute = newLimiter(1, time.Minute)
 	perEmailDay    = newLimiter(10, 24*time.Hour)
 	perIPHour      = newLimiter(20, time.Hour)
+	// keysPerUserHour bounds how fast a user can create keys (each deleted
+	// one leaves a hash behind).
+	keysPerUserHour = newLimiter(20, time.Hour)
 	// sendMail is replaced in tests.
 	sendMail = func(to, link string) error {
 		m, err := mailerFromEnv()
@@ -326,6 +329,10 @@ func createMyKey(c *gin.Context) {
 		return
 	}
 	s := Default()
+	if !keysPerUserHour.allow(sessionUser(c).ID, time.Now()) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many new keys, try again later"})
+		return
+	}
 	k, secret, err := s.CreateKey(sessionUser(c).ID, p)
 	if err != nil {
 		writeErr(c, err)

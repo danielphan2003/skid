@@ -19,6 +19,7 @@ import (
 
 const (
 	hubAdminKey      = "hub-test-management-key"
+	hubConfigKey     = "hub-test-config-client-key"
 	hubAGToken       = "ya29.hub-test-antigravity-token"
 	hubClaudeToken   = "sk-ant-oat-hub-test-claude-token"
 	hubAGProject     = "hub-test-project"
@@ -107,7 +108,9 @@ func hubTestRouter(t *testing.T) (*gin.Engine, string, *hubRecorder, *skidusers.
 	hubCache = map[string]hubCacheEntry{}
 	hubCacheMu.Unlock()
 
-	h := &Handler{cfg: &config.Config{}, authManager: manager, tokenStore: &memoryAuthStore{},
+	cfg := &config.Config{}
+	cfg.APIKeys = []string{hubConfigKey}
+	h := &Handler{cfg: cfg, authManager: manager, tokenStore: &memoryAuthStore{},
 		envSecret: hubAdminKey, allowRemoteOverride: true, failedAttempts: map[string]*attemptInfo{}}
 	router := gin.New()
 	mgmt := router.Group("/v0/management", h.SkidHubMiddleware(), h.Middleware())
@@ -208,8 +211,9 @@ func TestHubBuildsTheUsageRequestItself(t *testing.T) {
 	if sent != `{"project":"`+hubAGProject+`"}` {
 		t.Fatalf("body = %s", sent)
 	}
+	// skid sets every header itself: the client's are ignored.
 	if req.Header.Get("Authorization") != "Bearer "+hubAGToken || req.Header.Get("X-Evil") != "" ||
-		req.Header.Get("User-Agent") != "antigravity/1.0 linux/x64" {
+		!strings.HasPrefix(req.Header.Get("User-Agent"), "antigravity/") || req.Header.Get("User-Agent") == "antigravity/1.0 linux/x64" {
 		t.Fatalf("headers = %v", req.Header)
 	}
 	if strings.Contains(rec.Body.String(), "Set-Cookie") || strings.Contains(rec.Body.String(), hubAGToken) {
@@ -296,7 +300,7 @@ func TestHubKeepsUserKeysOffOtherRoutesWithoutBanning(t *testing.T) {
 	// Unknown skid keys and sessions are refused here, so they never count
 	// toward the management login ban.
 	for i := 0; i < 8; i++ {
-		for _, bogus := range []string{"sk-skid-u-0000000000000000", skidusers.SessionPrefix + "0000"} {
+		for _, bogus := range []string{"sk-skid-u-0000000000000000", skidusers.SessionPrefix + "0000", hubConfigKey} {
 			if rec := hubDo(router, http.MethodGet, "/v0/management/auth-files", bogus, ""); rec.Code != http.StatusUnauthorized {
 				t.Fatalf("unknown skid credential = %d", rec.Code)
 			}

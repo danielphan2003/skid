@@ -12,16 +12,16 @@ package management
 //     limit, answered in Grok's usage shape.
 //   - api-call never runs the generic api-call. It builds the request itself:
 //     the (method, URL) must be one of the usage requests T3 makes for that
-//     account's provider; only known headers pass, with safe values; the token
-//     goes into Authorization only; the Antigravity body is the account's own
+//     account's provider; skid sets every header itself, as T3 does, with the
+//     token in Authorization only; the Antigravity body is the account's own
 //     project; redirects are not followed; and only the status and body come
 //     back. Answers are cached for a minute, so several users' T3 polls do not
 //     run into a provider's rate limit.
 //   - Any other management route, and reset-quota, refuse a user key.
 //
-// A bearer that looks like a skid user key or session but is unknown is
-// refused here, so it never counts as a failed management login (five of
-// those ban the address).
+// Any other client credential (a disabled or deleted user key, a session, a
+// key in config.yaml) is refused here, so it never counts as a failed
+// management login (five of those ban the address).
 
 import (
 	"context"
@@ -31,7 +31,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +38,9 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -75,14 +76,36 @@ var hubRequests = map[string][]hubRequest{
 	},
 }
 
-// hubHeaders are the request headers that pass, besides Authorization, which
-// the hub sets itself.
-var hubHeaders = map[string]bool{
-	"content-type": true, "user-agent": true, "openai-beta": true, "originator": true,
-	"chatgpt-account-id": true, "anthropic-beta": true, "x-xai-token-auth": true, "x-grok-client-version": true,
-}
+// claudeUsageUserAgent is the Claude Code user agent T3 sends for Claude's
+// usage request.
+const claudeUsageUserAgent = "claude-code/2.1.273"
 
-var hubHeaderValue = regexp.MustCompile(`^[A-Za-z0-9 ./;:,()_+=*-]{1,200}$`)
+// hubHeaders are the headers of a usage request, set by skid alone, the way
+// T3 sends them; the token goes into Authorization afterwards.
+func hubHeaders(provider string, auth *coreauth.Auth) http.Header {
+	header := http.Header{}
+	switch provider {
+	case "codex":
+		header.Set("Content-Type", "application/json")
+		header.Set("OpenAI-Beta", "codex-1")
+		header.Set("Originator", "Codex Desktop")
+		if id, _ := extractCodexIDTokenClaims(auth)["chatgpt_account_id"].(string); strings.TrimSpace(id) != "" {
+			header.Set("Chatgpt-Account-Id", strings.TrimSpace(id))
+		}
+	case "claude":
+		header.Set("anthropic-beta", "oauth-2025-04-20")
+		header.Set("User-Agent", claudeUsageUserAgent)
+	case "xai":
+		version := helps.GetXAIClientVersion()
+		header.Set("x-xai-token-auth", "xai-grok-cli")
+		header.Set("x-grok-client-version", version)
+		header.Set("User-Agent", "grok-cli/"+version)
+	case "antigravity":
+		header.Set("Content-Type", "application/json")
+		header.Set("User-Agent", misc.AntigravityUserAgent())
+	}
+	return header
+}
 
 type hubCacheEntry struct {
 	expires time.Time
@@ -116,7 +139,7 @@ func (h *Handler) SkidHubMiddleware() gin.HandlerFunc {
 		store := skidusers.Default()
 		grant, ok, refused := store.Lookup(token)
 		if !ok {
-			if refused || strings.HasPrefix(token, "sk-skid-") || strings.HasPrefix(token, skidusers.SessionPrefix) {
+			if refused || strings.HasPrefix(token, skidusers.KeyPrefix) || strings.HasPrefix(token, skidusers.SessionPrefix) || h.HasClientAPIKey(token) {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid management key"})
 				return
 			}
@@ -351,22 +374,8 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 		payload = string(raw)
 	}
 
-	header := http.Header{}
-	for name, value := range body.Header {
-		lower := strings.ToLower(strings.TrimSpace(name))
-		if !hubHeaders[lower] || !hubHeaderValue.MatchString(value) || strings.Contains(value, "$TOKEN$") {
-			continue
-		}
-		header.Set(lower, value)
-	}
-	if id := header.Get("chatgpt-account-id"); id != "" && id != hubChatGPTAccount(auth) {
-		header.Del("chatgpt-account-id")
-	}
-
+	header := hubHeaders(provider, auth)
 	cacheKey := auth.ID + "\x00" + method + "\x00" + target.String()
-	for _, name := range []string{"user-agent", "openai-beta", "originator", "chatgpt-account-id", "anthropic-beta", "x-xai-token-auth", "x-grok-client-version", "content-type"} {
-		cacheKey += "\x00" + header.Get(name)
-	}
 	if status, cached, ok := hubCacheGet(cacheKey); ok {
 		c.JSON(http.StatusOK, apiCallResponse{StatusCode: status, Body: cached})
 		return
@@ -419,11 +428,6 @@ func hubRequestAllowed(provider, method string, u *url.URL) bool {
 		}
 	}
 	return false
-}
-
-func hubChatGPTAccount(auth *coreauth.Auth) string {
-	id, _ := extractCodexIDTokenClaims(auth)["chatgpt_account_id"].(string)
-	return strings.TrimSpace(id)
 }
 
 // hubDo sends the usage request without following redirects. The deadline is

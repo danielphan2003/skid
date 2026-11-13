@@ -275,9 +275,12 @@ if name is None:
         name += "-skid"
 inst = instances.setdefault(name, {})
 before = json.dumps(inst, sort_keys=True)
+first = inst.get("driver") != "antigravity" or not isinstance(inst.get("config"), dict) or inst["config"].get("authMethod") != "gemini-api-key"
 inst["driver"] = "antigravity"
 inst.setdefault("displayName", "Antigravity")
-inst["enabled"] = True
+if first:
+    # Turned on when first pointed at skid; a later rerun leaves the switch alone.
+    inst["enabled"] = True
 config = inst["config"] if isinstance(inst.get("config"), dict) else {}
 inst["config"] = config
 config["authMethod"] = "gemini-api-key"

@@ -292,9 +292,12 @@ if ($t3Installed) {
   }
   if (-not ($instances.PSObject.Properties[$name] -and $instances.$name -is [pscustomobject])) { Set-Property $instances $name ([pscustomobject]@{}) }
   $inst = $instances.$name
+  $first = -not ($inst.PSObject.Properties['driver'] -and $inst.driver -eq 'antigravity' -and $inst.PSObject.Properties['config'] -and
+    $inst.config -is [pscustomobject] -and $inst.config.PSObject.Properties['authMethod'] -and $inst.config.authMethod -eq 'gemini-api-key')
   Set-Property $inst 'driver' 'antigravity'
   if (-not $inst.PSObject.Properties['displayName']) { Set-Property $inst 'displayName' 'Antigravity' }
-  Set-Property $inst 'enabled' $true
+  # Turned on when first pointed at skid; a later rerun leaves the switch alone.
+  if ($first) { Set-Property $inst 'enabled' $true }
   if (-not ($inst.PSObject.Properties['config'] -and $inst.config -is [pscustomobject])) { Set-Property $inst 'config' ([pscustomobject]@{}) }
   Set-Property $inst.config 'authMethod' 'gemini-api-key'
   $currentKey = if ($inst.config.PSObject.Properties['apiKey']) { $inst.config.apiKey } else { $null }
