@@ -13,11 +13,15 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
+
+// denyAllScope allows no model: no provider or owner is named "\x00".
+var denyAllScope = &internalconfig.APIKeyModelScope{Providers: []string{"\x00"}}
 
 func userKeyGate(ctx context.Context, entryProtocol string) *interfaces.ErrorMessage {
 	store := skidusers.Default()

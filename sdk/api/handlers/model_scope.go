@@ -44,8 +44,14 @@ func (h *BaseAPIHandler) modelScopeFor(key string, header http.Header) *internal
 	if cfg := h.CurrentConfig(); cfg != nil && len(cfg.APIKeyModelScopes) > 0 {
 		scope = cfg.ModelScopeFor(key, header)
 	}
-	// A skid user's key also stays within its user's and its own scope.
-	if grant, ok, _ := skidusers.Default().Lookup(key); ok && (grant.UserScope != nil || grant.KeyScope != nil) {
+	// A skid user's key also stays within its user's and its own scope. A key
+	// disabled or deleted after the request was let in allows no model, so a
+	// race with its revocation never lifts those scopes.
+	grant, ok, refused := skidusers.Default().Lookup(key)
+	switch {
+	case refused:
+		return scope.And(denyAllScope)
+	case ok && (grant.UserScope != nil || grant.KeyScope != nil):
 		scope = scope.And(grant.UserScope, grant.KeyScope)
 	}
 	return scope

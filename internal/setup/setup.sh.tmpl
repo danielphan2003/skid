@@ -225,6 +225,12 @@ s = json.load(open(path))
 secrets = os.path.join(os.path.dirname(path), "secrets")
 def b64(v):
     return base64.urlsafe_b64encode(v.encode()).decode().rstrip("=")
+def current(value, name):
+    # The key is in place when the field holds it, or when T3 moved it to its
+    # secret store and left the redacted marker (or nothing) behind.
+    if value == key:
+        return True
+    return value in (None, "", "\u2022" * 6) and stored(name)
 def stored(name):
     # T3 keeps a moved secret in secrets/<name>.bin; the key is unchanged when it matches.
     try:
@@ -244,7 +250,7 @@ if reported == "204":
     sources = s.setdefault("usageLimitSources", {})
     mine = [i for i, v in sources.items() if isinstance(v, dict) and v.get("kind") == "cliproxy" and origin(str(v.get("url", ""))) in ours]
     for i in mine:
-        if not stored("usage-limit-source-" + b64(i)) and sources[i].get("managementKey") != key:
+        if not current(sources[i].get("managementKey"), "usage-limit-source-" + b64(i)):
             sources[i]["managementKey"] = key
             changed = True
     if not mine:
@@ -275,7 +281,7 @@ inst["enabled"] = True
 config = inst["config"] if isinstance(inst.get("config"), dict) else {}
 inst["config"] = config
 config["authMethod"] = "gemini-api-key"
-if not stored(f"provider-config-{b64(name)}-{b64('antigravity')}-{b64('apiKey')}") and config.get("apiKey") != key:
+if not current(config.get("apiKey"), f"provider-config-{b64(name)}-{b64('antigravity')}-{b64('apiKey')}"):
     config["apiKey"] = key
 def base_url(v):
     return isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL"

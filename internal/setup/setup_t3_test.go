@@ -282,3 +282,20 @@ func TestSetupNeverOverwritesAnotherDriversInstance(t *testing.T) {
 		}
 	})
 }
+
+// A wrong key written inline is corrected even when T3's secret store already
+// holds the right one: T3 would move the inline value over it.
+func TestSetupCorrectsAWrongInlineKey(t *testing.T) {
+	eachRunner(t, func(t *testing.T, r setupRunner) {
+		m := newMachine(t, allTools...)
+		write(t, m.t3Settings(), `{"usageLimitSources": {"skid": {"kind": "cliproxy", "url": "`+m.server.URL+`", "managementKey": "stale-inline-key", "enabled": true}}}`+"\n")
+		write(t, m.t3Secret("usage-limit-source-"+b64url("skid")), psKey)
+		if out, err := r.run(t, m, psKey); err != nil {
+			t.Fatalf("setup failed: %v\n%s", err, out)
+		}
+		got := decodeJSON(t, read(t, m.t3Settings()))["usageLimitSources"].(map[string]any)["skid"].(map[string]any)
+		if got["managementKey"] != psKey {
+			t.Fatalf("managementKey = %v, want the client key", got["managementKey"])
+		}
+	})
+}

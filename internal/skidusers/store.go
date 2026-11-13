@@ -146,6 +146,7 @@ type Store struct {
 	tombstones map[string]tombstone
 	sessions   map[string]*session
 	magic      map[string]magicToken
+	saved      []byte // skid-users.json as last read or written
 
 	usage *usageBook
 }
@@ -169,6 +170,7 @@ func Open(dir string) (*Store, error) {
 		if errUnmarshal := json.Unmarshal(raw, &s.data); errUnmarshal != nil {
 			return nil, fmt.Errorf("skid users: parse %s: %w", usersFile, errUnmarshal)
 		}
+		s.saved = raw
 	}
 	s.reindexLocked()
 	usage, errUsage := openUsageBook(dir, s.now)
@@ -197,8 +199,8 @@ func (s *Store) reindexLocked() {
 }
 
 // saveLocked writes skid-users.json atomically, readable by skid's user only.
-// When the write fails, the change is undone in memory too: the file still
-// holds the last saved state, and it is read back.
+// When the write fails, the change is undone in memory too, back to the state
+// last read or written.
 func (s *Store) saveLocked() error {
 	now := s.now()
 	kept := s.data.Sessions[:0]
@@ -217,18 +219,17 @@ func (s *Store) saveLocked() error {
 		s.revertLocked()
 		return fmt.Errorf("skid users: save: %w", err)
 	}
+	s.saved = raw
 	return nil
 }
 
 func (s *Store) revertLocked() {
 	var saved usersData
-	raw, err := os.ReadFile(filepath.Join(s.dir, usersFile))
-	if err == nil {
-		err = json.Unmarshal(raw, &saved)
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		log.WithError(err).Error("skid users: read back after a failed save")
-		return
+	if len(s.saved) > 0 {
+		if err := json.Unmarshal(s.saved, &saved); err != nil {
+			log.WithError(err).Error("skid users: restore after a failed save")
+			return
+		}
 	}
 	s.data = saved
 	s.reindexLocked()

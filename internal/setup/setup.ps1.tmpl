@@ -239,6 +239,13 @@ if ($t3Installed) {
     $p = Join-Path $secretsDir "$name.bin"
     (Test-Path -LiteralPath $p) -and ([Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) -ceq [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($key)))
   }
+  # The key is in place when the field holds it, or when T3 moved it to its
+  # secret store and left the redacted marker (or nothing) behind.
+  function Current($value, [string]$name) {
+    if ($value -is [string] -and $value -ceq $key) { return $true }
+    $redacted = [string][char]0x2022 * 6
+    ($null -eq $value -or ($value -is [string] -and ($value -eq '' -or $value -ceq $redacted))) -and (Stored $name)
+  }
   function Origin([string]$u) {
     try {
       $x = [Uri]$u.Trim()
@@ -258,7 +265,7 @@ if ($t3Installed) {
       })
     foreach ($p in $mine) {
       $current = if ($p.Value.PSObject.Properties['managementKey']) { $p.Value.managementKey } else { $null }
-      if (-not (Stored "usage-limit-source-$(B64Url $p.Name)") -and -not ($current -is [string] -and $current -ceq $key)) {
+      if (-not (Current $current "usage-limit-source-$(B64Url $p.Name)")) {
         Set-Property $p.Value 'managementKey' $key
       }
     }
@@ -291,7 +298,7 @@ if ($t3Installed) {
   if (-not ($inst.PSObject.Properties['config'] -and $inst.config -is [pscustomobject])) { Set-Property $inst 'config' ([pscustomobject]@{}) }
   Set-Property $inst.config 'authMethod' 'gemini-api-key'
   $currentKey = if ($inst.config.PSObject.Properties['apiKey']) { $inst.config.apiKey } else { $null }
-  if (-not (Stored "provider-config-$(B64Url $name)-$(B64Url 'antigravity')-$(B64Url 'apiKey')") -and -not ($currentKey -is [string] -and $currentKey -ceq $key)) {
+  if (-not (Current $currentKey "provider-config-$(B64Url $name)-$(B64Url 'antigravity')-$(B64Url 'apiKey')")) {
     Set-Property $inst.config 'apiKey' $key
   }
   $environment = @()
