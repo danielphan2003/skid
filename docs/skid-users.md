@@ -43,7 +43,9 @@ generate and count, interactions, images, speech, and the model listings
 (`skidusers.UserRouteAllowed`). Everything else answers 403 to a user key,
 including the Codex realtime, live and alpha-search routes, the AI Studio
 websocket gateway (`/v1/ws`), video generation (unmetered, and its results
-could not be fetched), and any route a later upstream merge adds until it is
+could not be fetched), upstream's websocket tunnel (`/v1/tunnel`, which checks
+`config.yaml`'s keys itself, so a user key copied there is refused before it
+reaches the tunnel), and any route a later upstream merge adds until it is
 reviewed (a test walks every route).
 
 Not supported with users: Home mode (as with `access.model-scopes`), a config
@@ -185,7 +187,8 @@ management key to the machine's key once skid accepts that key for the hub.
    user, and import the keys they already use from `config.yaml` (the Users
    page, or `POST /v8/management/skid/users/:id/keys` with `import`). The
    machines that use them keep working, except on the routes user keys never
-   reach (Codex realtime, live and alpha search, the AI Studio gateway, video).
+   reach (Codex realtime, live and alpha search, the AI Studio gateway, video, the
+   websocket tunnel).
 3. Rerun the setup script on each machine: it labels the key with the machine
    and moves T3 Code's usage source to the key.
 4. Rotate the management key, so the copies friends hold stop working.

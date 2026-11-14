@@ -625,6 +625,12 @@ func (s *Server) handleWebsocketTunnel(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "tunnel hub unavailable"})
 		return
 	}
+	// The tunnel accepts config.yaml's keys without the access manager, so a
+	// user key copied there, or a disabled one, would get in unscoped.
+	if errDeny := skidusers.DenyUserKey(c.Request); errDeny != nil {
+		c.AbortWithStatusJSON(errDeny.StatusCode, gin.H{"error": errDeny.Message})
+		return
+	}
 	s.tunnelHub.ServeHTTP(c.Writer, c.Request)
 	c.Abort()
 }

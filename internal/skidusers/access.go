@@ -177,6 +177,20 @@ func (accessProvider) Authenticate(_ context.Context, r *http.Request) (*sdkacce
 	return nil, sdkaccess.NewInvalidCredentialError()
 }
 
+// DenyUserKey refuses a request that presents a user key, enabled or not, for
+// a route that checks config.yaml's keys itself instead of going through the
+// access manager (upstream's /v1/tunnel). It returns nil for any other key.
+func DenyUserKey(r *http.Request) *sdkaccess.AuthError {
+	if r == nil {
+		return nil
+	}
+	_, err := accessProvider{}.Authenticate(r.Context(), r)
+	if err != nil && err.Code == sdkaccess.AuthErrorCodeDenied {
+		return err
+	}
+	return nil
+}
+
 type candidate struct{ value, source string }
 
 // presentedKeys reads a client key the way the config provider does.
