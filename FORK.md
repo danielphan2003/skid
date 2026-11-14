@@ -69,7 +69,9 @@ websockets for Codex.
   upstream's generic v8 API, `GET`/`PUT`/`PATCH`/`DELETE
   /v8/management/config/access/model-scopes`, and take effect on the config
   reload. Not covered: the Codex realtime, live, and alpha-search routes, which
-  call Codex credentials directly without naming a model, and Home mode, where
+  call Codex credentials directly without naming a model, upstream's
+  `/v1/tunnel`, which relays bytes between peers holding the same key and
+  reaches no model or credential, and Home mode, where
   every request resolves to provider `home`, which the registry does not know:
   there a rule that lists `providers` refuses every model and a rule that only
   excludes allows every model, so do not enable Home alongside scopes. The dashboard does not show the rules.
@@ -176,7 +178,7 @@ websockets for Codex.
   | `internal/access/config_access/provider.go` | register the user key provider first, always |
   | `internal/config/api_key_model_scope.go` | `And`/`Also`: a scope that also requires the user's and key's scopes |
   | `sdk/api/handlers/model_scope.go` | combine those scopes; refuse disabled keys and used-up quotas at the two choke points |
-  | `internal/api/server_routes.go` | open the store, add `/v1/skid/*` |
+  | `internal/api/server_routes.go` | open the store, add `/v1/skid/*`; refuse user keys on upstream's `/v1/tunnel`, which checks `config.yaml`'s keys itself (`skidusers.DenyUserKey`) |
   | `internal/api/server_management.go`, `server_management_v8.go` | the hub middleware before the management key check; the admin routes |
   | `internal/api/server.go` | save usage when the server stops |
   | `internal/api/middleware/request_logging.go` | never log `/v1/skid/*` bodies (sessions, new keys) |

@@ -165,6 +165,41 @@ func TestSkidUserDeletedKeyIsRefusedEvenFromConfig(t *testing.T) {
 	}
 }
 
+// /v1/tunnel checks config.yaml's keys itself, so a user key copied there must
+// still be refused, enabled or deleted, while plain config keys get through.
+func TestSkidUserKeysCannotOpenTheTunnel(t *testing.T) {
+	store := useSkidStore(t)
+	server, _ := newModelScopeServer(t)
+	email := "a@example.com"
+	u, _ := store.CreateUser(skidusers.UserPatch{Email: &email})
+	k, err := store.ImportKey(u.ID, scopeUnscopedKey, skidusers.KeyPatch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := serveScoped(server, http.MethodGet, "/v1/tunnel", scopeUnscopedKey, "", nil)
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "not available to user keys") {
+		t.Fatalf("user key in config.yaml: %d %s", rr.Code, rr.Body.String())
+	}
+	// The tunnel trims Unicode space around the header before reading the
+	// bearer token, so the user key check must too.
+	rr = serveScoped(server, http.MethodGet, "/v1/tunnel", "", "", map[string]string{"Authorization": "\u00a0Bearer " + scopeUnscopedKey})
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "not available to user keys") {
+		t.Fatalf("user key behind a non-breaking space: %d %s", rr.Code, rr.Body.String())
+	}
+	if err = store.DeleteKey(u.ID, k.ID); err != nil {
+		t.Fatal(err)
+	}
+	rr = serveScoped(server, http.MethodGet, "/v1/tunnel", scopeUnscopedKey, "", nil)
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "disabled") {
+		t.Fatalf("deleted user key in config.yaml: %d %s", rr.Code, rr.Body.String())
+	}
+	// A config key passes authentication and fails later, on the missing role.
+	rr = serveScoped(server, http.MethodGet, "/v1/tunnel", scopeClaudeKey, "", nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("config key: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
 // User keys reach only the routes that apply their scope and quota. A route
 // an upstream merge adds is refused until it is reviewed and allowed.
 func TestSkidUserKeysOnlyReachScopedRoutes(t *testing.T) {
