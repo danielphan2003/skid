@@ -69,7 +69,9 @@ websockets for Codex.
   upstream's generic v8 API, `GET`/`PUT`/`PATCH`/`DELETE
   /v8/management/config/access/model-scopes`, and take effect on the config
   reload. Not covered: the Codex realtime, live, and alpha-search routes, which
-  call Codex credentials directly without naming a model, and Home mode, where
+  call Codex credentials directly without naming a model, upstream's
+  `/v1/tunnel`, which relays bytes between peers holding the same key and
+  reaches no model or credential, and Home mode, where
   every request resolves to provider `home`, which the registry does not know:
   there a rule that lists `providers` refuses every model and a rule that only
   excludes allows every model, so do not enable Home alongside scopes. The dashboard does not show the rules.
