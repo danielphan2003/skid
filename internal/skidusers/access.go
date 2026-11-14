@@ -213,6 +213,8 @@ func presentedKeys(r *http.Request) []candidate {
 }
 
 func bearer(header string) string {
+	// Trim first, as /v1/tunnel does, so a key it would read is never missed here.
+	header = strings.TrimSpace(header)
 	scheme, token, found := strings.Cut(header, " ")
 	if found && strings.EqualFold(scheme, "bearer") {
 		return strings.TrimSpace(token)

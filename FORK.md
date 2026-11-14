@@ -176,7 +176,7 @@ websockets for Codex.
   | `internal/access/config_access/provider.go` | register the user key provider first, always |
   | `internal/config/api_key_model_scope.go` | `And`/`Also`: a scope that also requires the user's and key's scopes |
   | `sdk/api/handlers/model_scope.go` | combine those scopes; refuse disabled keys and used-up quotas at the two choke points |
-  | `internal/api/server_routes.go` | open the store, add `/v1/skid/*` |
+  | `internal/api/server_routes.go` | open the store, add `/v1/skid/*`; refuse user keys on upstream's `/v1/tunnel`, which checks `config.yaml`'s keys itself (`skidusers.DenyUserKey`) |
   | `internal/api/server_management.go`, `server_management_v8.go` | the hub middleware before the management key check; the admin routes |
   | `internal/api/server.go` | save usage when the server stops |
   | `internal/api/middleware/request_logging.go` | never log `/v1/skid/*` bodies (sessions, new keys) |

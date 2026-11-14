@@ -180,6 +180,12 @@ func TestSkidUserKeysCannotOpenTheTunnel(t *testing.T) {
 	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "not available to user keys") {
 		t.Fatalf("user key in config.yaml: %d %s", rr.Code, rr.Body.String())
 	}
+	// The tunnel trims Unicode space around the header before reading the
+	// bearer token, so the user key check must too.
+	rr = serveScoped(server, http.MethodGet, "/v1/tunnel", "", "", map[string]string{"Authorization": "\u00a0Bearer " + scopeUnscopedKey})
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "not available to user keys") {
+		t.Fatalf("user key behind a non-breaking space: %d %s", rr.Code, rr.Body.String())
+	}
 	if err = store.DeleteKey(u.ID, k.ID); err != nil {
 		t.Fatal(err)
 	}
