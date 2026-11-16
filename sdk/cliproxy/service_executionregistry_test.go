@@ -1450,7 +1450,9 @@ func TestServiceHeartbeatFailoverDoesNotDrainBlockingScope(t *testing.T) {
 	}
 	select {
 	case <-secondSubscribe:
-	case <-time.After(time.Second):
+	// The first retry waits up to homeSubscriberRetryInitial after the heartbeat
+	// timeout fires, so allow the whole jitter window plus slack.
+	case <-time.After(homeSubscriberRetryInitial + 2*time.Second):
 		t.Fatal("new subscription did not start while the old scope remained active")
 	}
 	service.homeMu.Lock()
