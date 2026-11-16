@@ -41,7 +41,8 @@ scope and quota checks, or list models: chat and text completions, Responses
 (and its websocket and compaction), Messages and token counting, Gemini
 generate and count, interactions, images, speech, and the model listings
 (`skidusers.UserRouteAllowed`). Everything else answers 403 to a user key,
-including the Codex realtime, live and alpha-search routes, the AI Studio
+including the Codex realtime, live and alpha-search routes, the Muse Code
+relay (`/muse-code`), the AI Studio
 websocket gateway (`/v1/ws`), video generation (unmetered, and its results
 could not be fetched), upstream's websocket tunnel (`/v1/tunnel`, which checks
 `config.yaml`'s keys itself, so a user key copied there is refused before it

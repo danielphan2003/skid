@@ -210,7 +210,7 @@ func TestSkidUserKeysOnlyReachScopedRoutes(t *testing.T) {
 	_, _, secret := skidUserKey(t, store, "a@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{})
 
 	client := func(path string) bool {
-		for _, prefix := range []string{"/v1/", "/v1beta/", "/openai/", "/backend-api/", "/api/"} {
+		for _, prefix := range []string{"/v1/", "/v1beta/", "/openai/", "/backend-api/", "/api/", "/muse-code/"} {
 			if strings.HasPrefix(path, prefix) {
 				return !strings.HasPrefix(path, "/v1/skid/")
 			}
