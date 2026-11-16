@@ -69,7 +69,9 @@ websockets for Codex.
   upstream's generic v8 API, `GET`/`PUT`/`PATCH`/`DELETE
   /v8/management/config/access/model-scopes`, and take effect on the config
   reload. Not covered: the Codex realtime, live, and alpha-search routes, which
-  call Codex credentials directly without naming a model, upstream's
+  call Codex credentials directly without naming a model, the Muse Code
+  relay's `/muse-code/config`, `search` and `browser_open`, which call Meta
+  credentials the same way, upstream's
   `/v1/tunnel`, which relays bytes between peers holding the same key and
   reaches no model or credential, and Home mode, where
   every request resolves to provider `home`, which the registry does not know:
