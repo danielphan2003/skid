@@ -19,16 +19,18 @@ const openCodeGoCatalogCheckInterval = time.Minute
 const openCodeGoCatalogTimeout = 30 * time.Second
 
 // registerOpenCodeGoExecutor binds the native Go executor to the Go entry's
-// provider key in place of the generic OpenAI-compatible one.
+// provider key in place of the generic OpenAI-compatible one. It goes through
+// registerExecutor so an embedder's executor wrapper applies, and it reads the
+// owned executor because the published one may be that wrapper.
 func (s *Service) registerOpenCodeGoExecutor(providerKey string, cfg *config.Config, forceReplace bool) {
 	if !forceReplace {
-		if existing, ok := s.coreManager.Executor(providerKey); ok {
+		if existing, ok := s.ownedExecutor(providerKey); ok {
 			if goExecutor, isGo := existing.(*executor.OpenCodeGoExecutor); isGo && goExecutor.UsesConfig(cfg) {
 				return
 			}
 		}
 	}
-	s.coreManager.RegisterExecutor(executor.NewOpenCodeGoExecutor(providerKey, cfg))
+	s.registerExecutor(executor.NewOpenCodeGoExecutor(providerKey, cfg))
 }
 
 // runOpenCodeGoCatalogRefresh keeps each Go entry's model catalog current and
