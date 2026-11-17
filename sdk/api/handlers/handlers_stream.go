@@ -41,6 +41,9 @@ func (h *BaseAPIHandler) HasAlternativeExecutionTarget(ctx context.Context, hand
 		return false
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions)
+	if errMsg == nil {
+		providers, errMsg = h.scopeExecutionProviders(ctx, handlerType, providers, normalizedModel)
+	}
 	if errMsg != nil {
 		return false
 	}
