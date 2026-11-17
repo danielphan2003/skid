@@ -72,6 +72,9 @@ func TestOpenCodeGoEntryGetsNativeExecutor(t *testing.T) {
 	}
 }
 
+// openCodeGoTestWrapper stands in for an embedder's executor wrapper.
+type openCodeGoTestWrapper struct{ coreauth.ProviderExecutor }
+
 // An embedder's executor wrapper applies to the Go executor too, rebinding for
 // the same config keeps it, and removing the entry unbinds the wrapped one.
 func TestOpenCodeGoExecutorHonorsExecutorWrapper(t *testing.T) {
@@ -80,14 +83,14 @@ func TestOpenCodeGoExecutorHonorsExecutorWrapper(t *testing.T) {
 	wraps := 0
 	service.executorWrapper = func(provider string, exec coreauth.ProviderExecutor) coreauth.ProviderExecutor {
 		wraps++
-		return &issue7568Wrapper{inner: exec}
+		return openCodeGoTestWrapper{exec}
 	}
 	goAuth := openCodeGoTestAuth("go-1", "opencode-go", cfg.OpenAICompatibility[0].BaseURL, "0")
 	service.registerExecutorForAuth(goAuth, false)
 
 	published, ok := service.coreManager.Executor(opencodego.ProviderKey)
-	wrapper, isWrapper := published.(*issue7568Wrapper)
-	if !ok || !isWrapper || !runtimeexecutor.IsOpenCodeGoExecutor(wrapper.inner) {
+	wrapper, isWrapper := published.(openCodeGoTestWrapper)
+	if !ok || !isWrapper || !runtimeexecutor.IsOpenCodeGoExecutor(wrapper.ProviderExecutor) {
 		t.Fatalf("Go executor = %T, want the wrapped native one", published)
 	}
 
