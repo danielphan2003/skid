@@ -10,7 +10,6 @@ package setup
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io/fs"
 	"net"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	toml "github.com/pelletier/go-toml/v2"
 )

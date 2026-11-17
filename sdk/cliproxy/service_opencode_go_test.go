@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
 	internalregistry "github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -16,7 +17,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
-	"github.com/MoeForge/moego/ojson"
 )
 
 func openCodeGoTestConfig(baseURL string) *config.Config {
@@ -69,6 +69,42 @@ func TestOpenCodeGoEntryGetsNativeExecutor(t *testing.T) {
 	service.unregisterOpenAICompatExecutor(opencodego.ProviderKey)
 	if _, ok = service.coreManager.Executor(opencodego.ProviderKey); ok {
 		t.Fatal("removing the entry left its executor bound")
+	}
+}
+
+// openCodeGoTestWrapper stands in for an embedder's executor wrapper.
+type openCodeGoTestWrapper struct{ coreauth.ProviderExecutor }
+
+// An embedder's executor wrapper applies to the Go executor too, rebinding for
+// the same config keeps it, and removing the entry unbinds the wrapped one.
+func TestOpenCodeGoExecutorHonorsExecutorWrapper(t *testing.T) {
+	cfg := openCodeGoTestConfig("https://opencode.ai/inference/go/openai/v1")
+	service := &Service{cfg: cfg, coreManager: coreauth.NewManager(nil, nil, nil)}
+	wraps := 0
+	service.executorWrapper = func(provider string, exec coreauth.ProviderExecutor) coreauth.ProviderExecutor {
+		wraps++
+		return openCodeGoTestWrapper{exec}
+	}
+	goAuth := openCodeGoTestAuth("go-1", "opencode-go", cfg.OpenAICompatibility[0].BaseURL, "0")
+	service.registerExecutorForAuth(goAuth, false)
+
+	published, ok := service.coreManager.Executor(opencodego.ProviderKey)
+	wrapper, isWrapper := published.(openCodeGoTestWrapper)
+	if !ok || !isWrapper || !runtimeexecutor.IsOpenCodeGoExecutor(wrapper.ProviderExecutor) {
+		t.Fatalf("Go executor = %T, want the wrapped native one", published)
+	}
+
+	service.registerExecutorForAuth(goAuth, false)
+	if again, _ := service.coreManager.Executor(opencodego.ProviderKey); again != published || wraps != 1 {
+		t.Fatalf("rebinding for the same config replaced the wrapped executor (wraps = %d)", wraps)
+	}
+
+	service.unregisterOpenAICompatExecutor(opencodego.ProviderKey)
+	if _, ok = service.coreManager.Executor(opencodego.ProviderKey); ok {
+		t.Fatal("removing the entry left the wrapped executor bound")
+	}
+	if _, ok = service.ownedExecutor(opencodego.ProviderKey); ok {
+		t.Fatal("removing the entry left the owned executor tracked")
 	}
 }
 

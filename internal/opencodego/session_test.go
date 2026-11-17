@@ -2,10 +2,10 @@ package opencodego
 
 import (
 	"net/http"
-	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/regexp"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"

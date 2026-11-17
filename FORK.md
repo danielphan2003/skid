@@ -80,7 +80,9 @@ websockets for Codex.
 
   Upstream code touched: one field in `SDKConfig`, one v8 path mapping in
   `config_v8.go`, the provider-resolution call sites in
-  `handlers_execution.go` and `handlers_stream.go`, the catalog writer in
+  `handlers_execution.go` and `handlers_stream.go` (including
+  `HasAlternativeExecutionTarget`, so the Responses websocket fails over in
+  place only to a credential in scope), the catalog writer in
   `handlers_interceptors.go`, Gemini's single-model lookup, and one condition
   in the Responses websocket so a refusal reaches the client as an error event.
 - Client setup scripts (`internal/setup/`): `GET /setup` (bash) and

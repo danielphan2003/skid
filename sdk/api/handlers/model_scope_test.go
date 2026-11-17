@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
@@ -54,6 +56,42 @@ func TestModelScopeRefusalMirrorsEachAPI(t *testing.T) {
 		msg := modelScopeRefusal(tc.scope, tc.protocol, "m")
 		if msg.StatusCode != tc.status || msg.Error.Error() != tc.body || !IsModelScopeRefusal(msg) {
 			t.Errorf("%s: got %d %s, want %d %s", tc.name, msg.StatusCode, msg.Error, tc.status, tc.body)
+		}
+	}
+}
+
+// The Responses websocket fails over in place only when another credential can
+// serve the replay. A credential the client's scope excludes does not count:
+// the replay would be refused, and the client would lose the original error.
+func TestHasAlternativeExecutionTargetHonorsScope(t *testing.T) {
+	const model = "gpt-97-scope-alternative"
+	manager := coreauth.NewManager(nil, nil, nil)
+	r := registry.GetGlobalRegistry()
+	for _, auth := range []*coreauth.Auth{
+		{ID: "scope-alt-codex-a", Provider: "codex", Status: coreauth.StatusActive},
+		{ID: "scope-alt-claude", Provider: "claude", Status: coreauth.StatusActive},
+	} {
+		manager.RegisterExecutor(&patchRouteExecutor{id: auth.Provider})
+		if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+			t.Fatalf("register %s: %v", auth.ID, errRegister)
+		}
+		r.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
+		t.Cleanup(func() { r.UnregisterClient(auth.ID) })
+	}
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{APIKeyModelScopes: []internalconfig.APIKeyModelScope{
+		{Keys: []string{"codex-only"}, Providers: []string{"codex"}},
+	}}, manager)
+
+	for _, tc := range []struct {
+		key  string
+		want bool
+	}{
+		{"unscoped", true},    // Claude serves the model too
+		{"codex-only", false}, // but not within this key's scope
+	} {
+		ctx := coreusage.WithAPIKey(context.Background(), tc.key)
+		if got := h.HasAlternativeExecutionTarget(ctx, "openai-response", model, []byte(`{"model":"`+model+`"}`), "scope-alt-codex-a"); got != tc.want {
+			t.Errorf("key %s: alternative = %v, want %v", tc.key, got, tc.want)
 		}
 	}
 }
