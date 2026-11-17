@@ -7,7 +7,6 @@ package setup
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/base64"
+	"github.com/MoeForge/moego/json"
 )
 
 const t3Redacted = "\u2022\u2022\u2022\u2022\u2022\u2022"
