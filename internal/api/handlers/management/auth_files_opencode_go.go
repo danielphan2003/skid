@@ -1,6 +1,7 @@
 package management
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,12 +28,18 @@ func opencodeGoAuthFileEntries(auths []*coreauth.Auth, name, authIndex string, v
 	if v8 {
 		return nil
 	}
+	// The manager lists auths in map order. Number the keys by ID instead, so
+	// "OpenCode Go 2" names the same key on every listing.
+	goAuths := make([]*coreauth.Auth, 0, len(auths))
+	for _, auth := range auths {
+		if auth != nil && opencodego.IsProvider(auth.Provider) && !isRuntimeOnlyAuth(auth) {
+			goAuths = append(goAuths, auth)
+		}
+	}
+	slices.SortFunc(goAuths, func(a, b *coreauth.Auth) int { return strings.Compare(a.ID, b.ID) })
 	var entries []gin.H
 	keys := 0
-	for _, auth := range auths {
-		if auth == nil || !opencodego.IsProvider(auth.Provider) || isRuntimeOnlyAuth(auth) {
-			continue
-		}
+	for _, auth := range goAuths {
 		if strings.TrimSpace(authAttribute(auth, "path")) != "" || !matchesAuthFileLookup(auth, name, authIndex) {
 			continue
 		}
