@@ -2225,9 +2225,11 @@ func TestModelsWithClientVersionReturnsCodexCatalog(t *testing.T) {
 	if got, _ := gpt55["max_tokens"].(float64); got != 64000 {
 		t.Fatalf("gpt-5.5 max_tokens = %v, want 64000", gpt55["max_tokens"])
 	}
+	// A pure Codex model keeps the service tiers of its catalog template.
 	serviceTiers, ok := gpt55["service_tiers"].([]any)
-	if !ok || len(serviceTiers) != 1 {
-		t.Fatalf("expected gpt-5.5 priority service tier, got %#v", gpt55["service_tiers"])
+	wantServiceTiers := codexClientTestTemplateField(t, "gpt-5.5", "service_tiers")
+	if !ok || !reflect.DeepEqual(serviceTiers, wantServiceTiers) {
+		t.Fatalf("gpt-5.5 service_tiers = %#v, want template %#v", gpt55["service_tiers"], wantServiceTiers)
 	}
 	if custom == nil {
 		t.Fatal("expected custom model codex catalog entry")
@@ -2562,6 +2564,27 @@ func codexClientTestPriority(raw any) int {
 	default:
 		return -1
 	}
+}
+
+func codexClientTestTemplateField(t *testing.T, slug, key string) any {
+	t.Helper()
+	var payload struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.Unmarshal(registry.GetCodexClientModelsJSON(), &payload); err != nil {
+		t.Fatalf("parse Codex client model templates: %v", err)
+	}
+	for _, model := range payload.Models {
+		if model["slug"] == slug {
+			value, ok := model[key]
+			if !ok {
+				t.Fatalf("Codex client model template %s has no %s", slug, key)
+			}
+			return value
+		}
+	}
+	t.Fatalf("no Codex client model template for %s", slug)
+	return nil
 }
 
 func codexClientTestMaxTemplatePriority(t *testing.T) int {
