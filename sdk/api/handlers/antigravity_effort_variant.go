@@ -9,14 +9,14 @@ import (
 
 // antigravityEffortSuffixes are the default-effort variants Antigravity serves a
 // Gemini model under, in the order a bare name prefers them.
-var antigravityEffortSuffixes = []string{"high", "medium", "low"}
+var antigravityEffortSuffixes = []string{"high", "medium", "low", "xhigh"}
 
 // resolveAntigravityEffortVariant maps a Gemini model name nothing serves to
 // the Antigravity variant that does, for example gemini-3.8-flash to
 // gemini-3.8-flash-high.
 //
-// Antigravity names a model by its default effort (-low, -medium, -high), and
-// the catalog lists only one of them. The variants are one model: an effort
+// Antigravity names a model by its default effort (-low, -medium, -high,
+// -xhigh), and the catalog lists only one of them. The variants are one model: an effort
 // the client sends overrides the variant's default (router-for-me/CLIProxyAPI
 // #7037). Gemini API clients, such as Antigravity's own ACP runtime with an
 // API key, ask for the bare name and send the effort in the body. Resolving

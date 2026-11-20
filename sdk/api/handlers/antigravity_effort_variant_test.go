@@ -23,7 +23,7 @@ func registerEffortVariantModels(t *testing.T, clientID, provider string, models
 
 func TestAntigravityEffortVariantResolvesBareGeminiName(t *testing.T) {
 	registerEffortVariantModels(t, "effort-variant-agy", "antigravity",
-		"gemini-97.1-flash-high", "gemini-97.1-flash-low", "gemini-97.2-pro-medium", "gemini-97.3-flash")
+		"gemini-97.1-flash-high", "gemini-97.1-flash-low", "gemini-97.2-pro-medium", "gemini-97.3-flash", "gemini-97.8-neon-xhigh")
 	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 
 	cases := []struct {
@@ -35,6 +35,8 @@ func TestAntigravityEffortVariantResolvesBareGeminiName(t *testing.T) {
 		{"gemini-97.2-pro", "gemini-97.2-pro-medium"},             // the only variant served
 		{"gemini-97.3-flash", "gemini-97.3-flash"},                // a served name is left alone
 		{"gemini-97.1-flash-high", "gemini-97.1-flash-high"},      // a variant name is left alone
+		{"gemini-97.8-neon", "gemini-97.8-neon-xhigh"},            // an -xhigh-only model, like gemini-4-neon
+		{"gemini-97.8-neon-xhigh", "gemini-97.8-neon-xhigh"},      // an -xhigh variant name is left alone
 	}
 	for _, tc := range cases {
 		providers, model, errMsg := h.getRequestDetails(tc.requested)

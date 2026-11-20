@@ -151,8 +151,8 @@ websockets for Codex.
   client sends overrides the default (upstream #7037). Gemini API clients, such
   as Antigravity's own ACP runtime used with an API key, ask for the bare name
   (`gemini-3.8-flash`) and send the effort in the body. When nothing serves a
-  `gemini-*` name, skid serves it with its `-high`, `-medium` or `-low`
-  variant, in that order, provided Antigravity alone serves that variant, so a
+  `gemini-*` name, skid serves it with its `-high`, `-medium`, `-low` or
+  `-xhigh` variant, in that order, provided Antigravity alone serves that variant, so a
   model never moves to another subscription. A thinking suffix is kept, the
   client's scope still applies to the variant, and listings are unchanged. New
   Gemini models work without an `oauth-model-alias` entry. Upstream code
