@@ -95,3 +95,45 @@ func TestHasAlternativeExecutionTargetHonorsScope(t *testing.T) {
 		}
 	}
 }
+
+// Routing sends an exact Copilot alias such as "<model>(high)" to Copilot even
+// when another provider serves the base name (upstream v8.1.0). A scope must
+// list exactly the aliases it lets the key call.
+func TestModelScopeFollowsExactCopilotRoute(t *testing.T) {
+	const model = "gpt-97-scope-copilot-alias"
+	r := registry.GetGlobalRegistry()
+	r.RegisterClient(t.Name()+"/codex", "codex", []*registry.ModelInfo{{ID: model}})
+	r.RegisterClient(t.Name()+"/copilot", "copilot", []*registry.ModelInfo{{ID: model + "(high)"}})
+	t.Cleanup(func() {
+		r.UnregisterClient(t.Name() + "/codex")
+		r.UnregisterClient(t.Name() + "/copilot")
+	})
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{APIKeyModelScopes: []internalconfig.APIKeyModelScope{
+		{Keys: []string{"codex-only"}, Providers: []string{"codex"}},
+		{Keys: []string{"copilot-only"}, Providers: []string{"copilot"}},
+	}}, coreauth.NewManager(nil, nil, nil))
+
+	for _, tc := range []struct {
+		key, request string
+		allowed      bool
+	}{
+		{"codex-only", model, true},
+		{"codex-only", model + "(low)", true},
+		{"codex-only", model + "(high)", false},
+		{"copilot-only", model, false},
+		{"copilot-only", model + "(high)", true},
+	} {
+		ctx := coreusage.WithAPIKey(context.Background(), tc.key)
+		providers, resolved, errMsg := h.getRequestDetails(tc.request)
+		if errMsg != nil {
+			t.Fatalf("getRequestDetails(%q): %v", tc.request, errMsg.Error)
+		}
+		_, errMsg = h.scopeExecutionProviders(ctx, "openai", providers, resolved)
+		if called := errMsg == nil; called != tc.allowed {
+			t.Errorf("key %s calls %s: allowed = %v, want %v", tc.key, tc.request, called, tc.allowed)
+		}
+		if listed := scopeAllowsModel(h.requestModelScope(ctx), tc.request, ""); listed != tc.allowed {
+			t.Errorf("key %s lists %s: listed = %v, want %v", tc.key, tc.request, listed, tc.allowed)
+		}
+	}
+}

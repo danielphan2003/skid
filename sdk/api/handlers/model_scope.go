@@ -14,6 +14,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/copilot"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
@@ -60,10 +61,14 @@ func (h *BaseAPIHandler) modelScopeFor(key string, header http.Header) *internal
 // scopeAllowsProvider reports whether model may be served by provider. owned_by
 // is taken only from the provider's own registration of the model, looked up
 // the way provider resolution does: exact ID first, then lowercase.
+// model may carry a thinking suffix: a provider that registered the suffixed ID
+// itself (a Copilot alias such as "gpt-6.1(high)") is matched on that ID, and
+// scope patterns always match the base name.
 func scopeAllowsProvider(scope *internalconfig.APIKeyModelScope, model, provider string) bool {
+	base := thinking.ParseSuffix(model).ModelName
 	ownedBy := ""
 	reg := registry.GetGlobalRegistry()
-	for _, id := range []string{model, strings.ToLower(model)} {
+	for _, id := range []string{model, strings.ToLower(model), base, strings.ToLower(base)} {
 		if slices.Contains(reg.GetModelProviders(id), provider) {
 			if info := reg.GetModelInfo(id, provider); info != nil {
 				ownedBy = info.OwnedBy
@@ -71,19 +76,34 @@ func scopeAllowsProvider(scope *internalconfig.APIKeyModelScope, model, provider
 			break
 		}
 	}
-	return scope.Allows(provider, ownedBy, model)
+	return scope.Allows(provider, ownedBy, base)
+}
+
+// scopeModelProviders returns the providers routing picks for model, the way
+// getRequestDetailsWithOptions does: the base name's providers, unless none
+// serve it or Copilot registered the exact suffixed ID, which then wins.
+func scopeModelProviders(model string) []string {
+	reg := registry.GetGlobalRegistry()
+	base := thinking.ParseSuffix(model).ModelName
+	providers := reg.GetModelProviders(base)
+	if len(providers) == 0 {
+		providers = reg.GetModelProviders(strings.ToLower(base))
+	}
+	if base != model {
+		if exact := reg.GetModelProviders(model); len(providers) == 0 || slices.Contains(exact, copilot.Provider) {
+			providers = exact
+		}
+	}
+	return providers
 }
 
 // scopeAllowsModel reports whether any provider serving model is in scope.
 // listedOwnedBy is used for catalog entries the registry does not know.
 func scopeAllowsModel(scope *internalconfig.APIKeyModelScope, model, listedOwnedBy string) bool {
-	model = thinking.ParseSuffix(claudemodels.ResolveClaudeModelIDPrefix(model)).ModelName
-	providers := registry.GetGlobalRegistry().GetModelProviders(model)
+	model = claudemodels.ResolveClaudeModelIDPrefix(model)
+	providers := scopeModelProviders(model)
 	if len(providers) == 0 {
-		providers = registry.GetGlobalRegistry().GetModelProviders(strings.ToLower(model))
-	}
-	if len(providers) == 0 {
-		return scope.Allows("", listedOwnedBy, model)
+		return scope.Allows("", listedOwnedBy, thinking.ParseSuffix(model).ModelName)
 	}
 	for _, provider := range providers {
 		if scopeAllowsProvider(scope, model, provider) {
@@ -103,10 +123,9 @@ func (h *BaseAPIHandler) scopeExecutionProviders(ctx context.Context, entryProto
 	if scope == nil {
 		return providers, nil
 	}
-	baseModel := thinking.ParseSuffix(model).ModelName
 	allowed := make([]string, 0, len(providers))
 	for _, provider := range providers {
-		if scopeAllowsProvider(scope, baseModel, provider) {
+		if scopeAllowsProvider(scope, model, provider) {
 			allowed = append(allowed, provider)
 		}
 	}
