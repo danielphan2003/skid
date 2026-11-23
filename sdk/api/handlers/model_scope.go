@@ -14,6 +14,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/copilot"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v8/internal/client/claude/models"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
@@ -21,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
@@ -58,32 +60,46 @@ func (h *BaseAPIHandler) modelScopeFor(key string, header http.Header) *internal
 }
 
 // scopeAllowsProvider reports whether model may be served by provider. owned_by
-// is taken only from the provider's own registration of the model, looked up
-// the way provider resolution does: exact ID first, then lowercase.
+// is taken only from the provider's own registration of the model: the ID
+// routing picks (scopeRouteModelID) when the provider registered it, else its
+// base name, else the suffixed ID (a provider chosen by a model router or a
+// forced provider need not serve the routed ID). Each is looked up the way
+// provider resolution does: exact ID first, then lowercase. Scope patterns
+// always match the base name.
 func scopeAllowsProvider(scope *internalconfig.APIKeyModelScope, model, provider string) bool {
+	id := scopeRouteModelID(model)
+	base := strings.TrimSpace(thinking.ParseSuffix(model).ModelName)
 	ownedBy := ""
 	reg := registry.GetGlobalRegistry()
-	for _, id := range []string{model, strings.ToLower(model)} {
-		if slices.Contains(reg.GetModelProviders(id), provider) {
-			if info := reg.GetModelInfo(id, provider); info != nil {
+	for _, candidate := range []string{id, strings.ToLower(id), base, strings.ToLower(base), model, strings.ToLower(model)} {
+		if slices.Contains(reg.GetModelProviders(candidate), provider) {
+			if info := reg.GetModelInfo(candidate, provider); info != nil {
 				ownedBy = info.OwnedBy
 			}
 			break
 		}
 	}
-	return scope.Allows(provider, ownedBy, model)
+	return scope.Allows(provider, ownedBy, base)
+}
+
+// scopeRouteModelID returns the model ID whose registrations routing uses, the
+// way getRequestDetailsWithOptions decides: the base name, unless nothing serves
+// it or Copilot registered the exact suffixed ID (such as "gpt-6.1(high)").
+func scopeRouteModelID(model string) string {
+	base := strings.TrimSpace(thinking.ParseSuffix(model).ModelName)
+	if base != model && (len(util.GetProviderName(base)) == 0 || slices.Contains(util.GetProviderName(model), copilot.Provider)) {
+		return model
+	}
+	return base
 }
 
 // scopeAllowsModel reports whether any provider serving model is in scope.
 // listedOwnedBy is used for catalog entries the registry does not know.
 func scopeAllowsModel(scope *internalconfig.APIKeyModelScope, model, listedOwnedBy string) bool {
-	model = thinking.ParseSuffix(claudemodels.ResolveClaudeModelIDPrefix(model)).ModelName
-	providers := registry.GetGlobalRegistry().GetModelProviders(model)
+	model = claudemodels.ResolveClaudeModelIDPrefix(model)
+	providers := util.GetProviderName(scopeRouteModelID(model))
 	if len(providers) == 0 {
-		providers = registry.GetGlobalRegistry().GetModelProviders(strings.ToLower(model))
-	}
-	if len(providers) == 0 {
-		return scope.Allows("", listedOwnedBy, model)
+		return scope.Allows("", listedOwnedBy, thinking.ParseSuffix(model).ModelName)
 	}
 	for _, provider := range providers {
 		if scopeAllowsProvider(scope, model, provider) {
@@ -103,10 +119,9 @@ func (h *BaseAPIHandler) scopeExecutionProviders(ctx context.Context, entryProto
 	if scope == nil {
 		return providers, nil
 	}
-	baseModel := thinking.ParseSuffix(model).ModelName
 	allowed := make([]string, 0, len(providers))
 	for _, provider := range providers {
-		if scopeAllowsProvider(scope, baseModel, provider) {
+		if scopeAllowsProvider(scope, model, provider) {
 			allowed = append(allowed, provider)
 		}
 	}

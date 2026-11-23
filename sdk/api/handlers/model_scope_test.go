@@ -95,3 +95,100 @@ func TestHasAlternativeExecutionTargetHonorsScope(t *testing.T) {
 		}
 	}
 }
+
+// Routing sends an exact Copilot alias such as "<model>(high)" to Copilot even
+// when another provider serves the base name (upstream v8.1.0). A scope must
+// list exactly the aliases it lets the key call.
+func TestModelScopeFollowsExactCopilotRoute(t *testing.T) {
+	const model = "gpt-97-scope-copilot-alias"
+	r := registry.GetGlobalRegistry()
+	r.RegisterClient(t.Name()+"/codex", "codex", []*registry.ModelInfo{{ID: model}})
+	r.RegisterClient(t.Name()+"/copilot", "copilot", []*registry.ModelInfo{{ID: model + "(high)"}})
+	t.Cleanup(func() {
+		r.UnregisterClient(t.Name() + "/codex")
+		r.UnregisterClient(t.Name() + "/copilot")
+	})
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{APIKeyModelScopes: []internalconfig.APIKeyModelScope{
+		{Keys: []string{"codex-only"}, Providers: []string{"codex"}},
+		{Keys: []string{"copilot-only"}, Providers: []string{"copilot"}},
+	}}, coreauth.NewManager(nil, nil, nil))
+
+	for _, tc := range []struct {
+		key, request string
+		allowed      bool
+	}{
+		{"codex-only", model, true},
+		{"codex-only", model + "(low)", true},
+		{"codex-only", model + "(high)", false},
+		{"copilot-only", model, false},
+		{"copilot-only", model + "(high)", true},
+		{"codex-only", "GPT-97-SCOPE-COPILOT-ALIAS(HIGH)", false},
+		{"copilot-only", "GPT-97-SCOPE-COPILOT-ALIAS(HIGH)", true},
+	} {
+		ctx := coreusage.WithAPIKey(context.Background(), tc.key)
+		providers, resolved, errMsg := h.getRequestDetails(tc.request)
+		if errMsg != nil {
+			t.Fatalf("getRequestDetails(%q): %v", tc.request, errMsg.Error)
+		}
+		_, errMsg = h.scopeExecutionProviders(ctx, "openai", providers, resolved)
+		if called := errMsg == nil; called != tc.allowed {
+			t.Errorf("key %s calls %s: allowed = %v, want %v", tc.key, tc.request, called, tc.allowed)
+		}
+		if listed := scopeAllowsModel(h.requestModelScope(ctx), tc.request, ""); listed != tc.allowed {
+			t.Errorf("key %s lists %s: listed = %v, want %v", tc.key, tc.request, listed, tc.allowed)
+		}
+	}
+}
+
+// A suffixed registration only decides owned_by when routing picks it. When
+// the base name routes, the base registration's owner applies.
+func TestModelScopeOwnedByFollowsRoutedRegistration(t *testing.T) {
+	const model = "gemini-97-scope-owned-by"
+	r := registry.GetGlobalRegistry()
+	r.RegisterClient(t.Name()+"/base", "vertex", []*registry.ModelInfo{{ID: model, OwnedBy: "google"}})
+	r.RegisterClient(t.Name()+"/exact", "vertex", []*registry.ModelInfo{{ID: model + "(high)", OwnedBy: "anthropic"}})
+	t.Cleanup(func() {
+		r.UnregisterClient(t.Name() + "/base")
+		r.UnregisterClient(t.Name() + "/exact")
+	})
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{APIKeyModelScopes: []internalconfig.APIKeyModelScope{
+		{Keys: []string{"no-google"}, ExcludedProviders: []string{"google"}},
+	}}, coreauth.NewManager(nil, nil, nil))
+
+	ctx := coreusage.WithAPIKey(context.Background(), "no-google")
+	providers, resolved, errMsg := h.getRequestDetails(model + "(high)")
+	if errMsg != nil {
+		t.Fatalf("getRequestDetails: %v", errMsg.Error)
+	}
+	if _, errMsg = h.scopeExecutionProviders(ctx, "openai", providers, resolved); errMsg == nil {
+		t.Error("call allowed, want refused: the base registration is owned by an excluded provider")
+	}
+	if scopeAllowsModel(h.requestModelScope(ctx), model+"(high)", "") {
+		t.Error("listed, want hidden")
+	}
+}
+
+// A model router or forced provider can send a Copilot alias to another
+// provider that serves only the base name. That provider's base registration
+// decides owned_by, so an owner exclusion still holds.
+func TestModelScopeOwnedByFollowsExplicitProvider(t *testing.T) {
+	const model = "claude-97-scope-explicit-route"
+	r := registry.GetGlobalRegistry()
+	r.RegisterClient(t.Name()+"/claude", "claude", []*registry.ModelInfo{{ID: model, OwnedBy: "anthropic"}})
+	r.RegisterClient(t.Name()+"/copilot", "copilot", []*registry.ModelInfo{{ID: model + "(high)", OwnedBy: "copilot"}})
+	t.Cleanup(func() {
+		r.UnregisterClient(t.Name() + "/claude")
+		r.UnregisterClient(t.Name() + "/copilot")
+	})
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{APIKeyModelScopes: []internalconfig.APIKeyModelScope{
+		{Keys: []string{"no-anthropic"}, ExcludedProviders: []string{"anthropic"}},
+	}}, coreauth.NewManager(nil, nil, nil))
+
+	ctx := coreusage.WithAPIKey(context.Background(), "no-anthropic")
+	if _, errMsg := h.scopeExecutionProviders(ctx, "claude", []string{"claude"}, model+"(high)"); errMsg == nil {
+		t.Error("claude allowed, want refused: its registration is owned by an excluded provider")
+	}
+	if allowed, errMsg := h.scopeExecutionProviders(ctx, "claude", []string{"copilot"}, model+"(high)"); errMsg != nil || len(allowed) != 1 {
+		t.Errorf("copilot = %v, %v; want allowed", allowed, errMsg)
+	}
+}
