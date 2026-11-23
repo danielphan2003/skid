@@ -167,3 +167,28 @@ func TestModelScopeOwnedByFollowsRoutedRegistration(t *testing.T) {
 		t.Error("listed, want hidden")
 	}
 }
+
+// A model router or forced provider can send a Copilot alias to another
+// provider that serves only the base name. That provider's base registration
+// decides owned_by, so an owner exclusion still holds.
+func TestModelScopeOwnedByFollowsExplicitProvider(t *testing.T) {
+	const model = "claude-97-scope-explicit-route"
+	r := registry.GetGlobalRegistry()
+	r.RegisterClient(t.Name()+"/claude", "claude", []*registry.ModelInfo{{ID: model, OwnedBy: "anthropic"}})
+	r.RegisterClient(t.Name()+"/copilot", "copilot", []*registry.ModelInfo{{ID: model + "(high)", OwnedBy: "copilot"}})
+	t.Cleanup(func() {
+		r.UnregisterClient(t.Name() + "/claude")
+		r.UnregisterClient(t.Name() + "/copilot")
+	})
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{APIKeyModelScopes: []internalconfig.APIKeyModelScope{
+		{Keys: []string{"no-anthropic"}, ExcludedProviders: []string{"anthropic"}},
+	}}, coreauth.NewManager(nil, nil, nil))
+
+	ctx := coreusage.WithAPIKey(context.Background(), "no-anthropic")
+	if _, errMsg := h.scopeExecutionProviders(ctx, "claude", []string{"claude"}, model+"(high)"); errMsg == nil {
+		t.Error("claude allowed, want refused: its registration is owned by an excluded provider")
+	}
+	if allowed, errMsg := h.scopeExecutionProviders(ctx, "claude", []string{"copilot"}, model+"(high)"); errMsg != nil || len(allowed) != 1 {
+		t.Errorf("copilot = %v, %v; want allowed", allowed, errMsg)
+	}
+}

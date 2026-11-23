@@ -60,14 +60,18 @@ func (h *BaseAPIHandler) modelScopeFor(key string, header http.Header) *internal
 }
 
 // scopeAllowsProvider reports whether model may be served by provider. owned_by
-// is taken only from the provider's own registration of the model ID routing
-// picks (scopeRouteModelID), looked up the way provider resolution does: exact
-// ID first, then lowercase. Scope patterns always match the base name.
+// is taken only from the provider's own registration of the model: the ID
+// routing picks (scopeRouteModelID) when the provider registered it, else its
+// base name, else the suffixed ID (a provider chosen by a model router or a
+// forced provider need not serve the routed ID). Each is looked up the way
+// provider resolution does: exact ID first, then lowercase. Scope patterns
+// always match the base name.
 func scopeAllowsProvider(scope *internalconfig.APIKeyModelScope, model, provider string) bool {
 	id := scopeRouteModelID(model)
+	base := strings.TrimSpace(thinking.ParseSuffix(model).ModelName)
 	ownedBy := ""
 	reg := registry.GetGlobalRegistry()
-	for _, candidate := range []string{id, strings.ToLower(id)} {
+	for _, candidate := range []string{id, strings.ToLower(id), base, strings.ToLower(base), model, strings.ToLower(model)} {
 		if slices.Contains(reg.GetModelProviders(candidate), provider) {
 			if info := reg.GetModelInfo(candidate, provider); info != nil {
 				ownedBy = info.OwnedBy
@@ -75,7 +79,7 @@ func scopeAllowsProvider(scope *internalconfig.APIKeyModelScope, model, provider
 			break
 		}
 	}
-	return scope.Allows(provider, ownedBy, strings.TrimSpace(thinking.ParseSuffix(model).ModelName))
+	return scope.Allows(provider, ownedBy, base)
 }
 
 // scopeRouteModelID returns the model ID whose registrations routing uses, the
