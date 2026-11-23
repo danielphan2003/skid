@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
@@ -83,14 +84,10 @@ func scopeAllowsProvider(scope *internalconfig.APIKeyModelScope, model, provider
 // getRequestDetailsWithOptions does: the base name's providers, unless none
 // serve it or Copilot registered the exact suffixed ID, which then wins.
 func scopeModelProviders(model string) []string {
-	reg := registry.GetGlobalRegistry()
 	base := thinking.ParseSuffix(model).ModelName
-	providers := reg.GetModelProviders(base)
-	if len(providers) == 0 {
-		providers = reg.GetModelProviders(strings.ToLower(base))
-	}
+	providers := util.GetProviderName(base)
 	if base != model {
-		if exact := reg.GetModelProviders(model); len(providers) == 0 || slices.Contains(exact, copilot.Provider) {
+		if exact := util.GetProviderName(model); len(providers) == 0 || slices.Contains(exact, copilot.Provider) {
 			providers = exact
 		}
 	}

@@ -122,6 +122,8 @@ func TestModelScopeFollowsExactCopilotRoute(t *testing.T) {
 		{"codex-only", model + "(high)", false},
 		{"copilot-only", model, false},
 		{"copilot-only", model + "(high)", true},
+		{"codex-only", "GPT-97-SCOPE-COPILOT-ALIAS(HIGH)", false},
+		{"copilot-only", "GPT-97-SCOPE-COPILOT-ALIAS(HIGH)", true},
 	} {
 		ctx := coreusage.WithAPIKey(context.Background(), tc.key)
 		providers, resolved, errMsg := h.getRequestDetails(tc.request)
