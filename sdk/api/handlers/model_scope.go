@@ -60,45 +60,40 @@ func (h *BaseAPIHandler) modelScopeFor(key string, header http.Header) *internal
 }
 
 // scopeAllowsProvider reports whether model may be served by provider. owned_by
-// is taken only from the provider's own registration of the model, looked up
-// the way provider resolution does: exact ID first, then lowercase.
-// model may carry a thinking suffix: a provider that registered the suffixed ID
-// itself (a Copilot alias such as "gpt-6.1(high)") is matched on that ID, and
-// scope patterns always match the base name.
+// is taken only from the provider's own registration of the model ID routing
+// picks (scopeRouteModelID), looked up the way provider resolution does: exact
+// ID first, then lowercase. Scope patterns always match the base name.
 func scopeAllowsProvider(scope *internalconfig.APIKeyModelScope, model, provider string) bool {
-	base := thinking.ParseSuffix(model).ModelName
+	id := scopeRouteModelID(model)
 	ownedBy := ""
 	reg := registry.GetGlobalRegistry()
-	for _, id := range []string{model, strings.ToLower(model), base, strings.ToLower(base)} {
-		if slices.Contains(reg.GetModelProviders(id), provider) {
-			if info := reg.GetModelInfo(id, provider); info != nil {
+	for _, candidate := range []string{id, strings.ToLower(id)} {
+		if slices.Contains(reg.GetModelProviders(candidate), provider) {
+			if info := reg.GetModelInfo(candidate, provider); info != nil {
 				ownedBy = info.OwnedBy
 			}
 			break
 		}
 	}
-	return scope.Allows(provider, ownedBy, base)
+	return scope.Allows(provider, ownedBy, strings.TrimSpace(thinking.ParseSuffix(model).ModelName))
 }
 
-// scopeModelProviders returns the providers routing picks for model, the way
-// getRequestDetailsWithOptions does: the base name's providers, unless none
-// serve it or Copilot registered the exact suffixed ID, which then wins.
-func scopeModelProviders(model string) []string {
-	base := thinking.ParseSuffix(model).ModelName
-	providers := util.GetProviderName(base)
-	if base != model {
-		if exact := util.GetProviderName(model); len(providers) == 0 || slices.Contains(exact, copilot.Provider) {
-			providers = exact
-		}
+// scopeRouteModelID returns the model ID whose registrations routing uses, the
+// way getRequestDetailsWithOptions decides: the base name, unless nothing serves
+// it or Copilot registered the exact suffixed ID (such as "gpt-6.1(high)").
+func scopeRouteModelID(model string) string {
+	base := strings.TrimSpace(thinking.ParseSuffix(model).ModelName)
+	if base != model && (len(util.GetProviderName(base)) == 0 || slices.Contains(util.GetProviderName(model), copilot.Provider)) {
+		return model
 	}
-	return providers
+	return base
 }
 
 // scopeAllowsModel reports whether any provider serving model is in scope.
 // listedOwnedBy is used for catalog entries the registry does not know.
 func scopeAllowsModel(scope *internalconfig.APIKeyModelScope, model, listedOwnedBy string) bool {
 	model = claudemodels.ResolveClaudeModelIDPrefix(model)
-	providers := scopeModelProviders(model)
+	providers := util.GetProviderName(scopeRouteModelID(model))
 	if len(providers) == 0 {
 		return scope.Allows("", listedOwnedBy, thinking.ParseSuffix(model).ModelName)
 	}

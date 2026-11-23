@@ -139,3 +139,31 @@ func TestModelScopeFollowsExactCopilotRoute(t *testing.T) {
 		}
 	}
 }
+
+// A suffixed registration only decides owned_by when routing picks it. When
+// the base name routes, the base registration's owner applies.
+func TestModelScopeOwnedByFollowsRoutedRegistration(t *testing.T) {
+	const model = "gemini-97-scope-owned-by"
+	r := registry.GetGlobalRegistry()
+	r.RegisterClient(t.Name()+"/base", "vertex", []*registry.ModelInfo{{ID: model, OwnedBy: "google"}})
+	r.RegisterClient(t.Name()+"/exact", "vertex", []*registry.ModelInfo{{ID: model + "(high)", OwnedBy: "anthropic"}})
+	t.Cleanup(func() {
+		r.UnregisterClient(t.Name() + "/base")
+		r.UnregisterClient(t.Name() + "/exact")
+	})
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{APIKeyModelScopes: []internalconfig.APIKeyModelScope{
+		{Keys: []string{"no-google"}, ExcludedProviders: []string{"google"}},
+	}}, coreauth.NewManager(nil, nil, nil))
+
+	ctx := coreusage.WithAPIKey(context.Background(), "no-google")
+	providers, resolved, errMsg := h.getRequestDetails(model + "(high)")
+	if errMsg != nil {
+		t.Fatalf("getRequestDetails: %v", errMsg.Error)
+	}
+	if _, errMsg = h.scopeExecutionProviders(ctx, "openai", providers, resolved); errMsg == nil {
+		t.Error("call allowed, want refused: the base registration is owned by an excluded provider")
+	}
+	if scopeAllowsModel(h.requestModelScope(ctx), model+"(high)", "") {
+		t.Error("listed, want hidden")
+	}
+}
