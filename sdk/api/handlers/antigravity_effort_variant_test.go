@@ -69,6 +69,29 @@ func TestAntigravityEffortVariantLeavesOtherNamesUnknown(t *testing.T) {
 	}
 }
 
+// A bare name another provider serves goes to that provider and is not
+// rewritten to Antigravity's variant, as v8.1.1's vertex gemini-4-neon entry
+// does once a Vertex credential registers it. An Antigravity-only scope then
+// refuses it rather than switching subscriptions.
+func TestAntigravityEffortVariantYieldsToServedBareName(t *testing.T) {
+	registerEffortVariantModels(t, "effort-variant-agy-5", "antigravity", "gemini-97.9-neon-xhigh")
+	registerEffortVariantModels(t, "effort-variant-vertex-2", "vertex", "gemini-97.9-neon")
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{APIKeyModelScopes: []internalconfig.APIKeyModelScope{
+		{Keys: []string{"agy"}, Providers: []string{"antigravity"}, Models: []string{"gemini-*"}},
+	}}, nil)
+
+	providers, model, errMsg := h.getRequestDetails("gemini-97.9-neon")
+	if errMsg != nil {
+		t.Fatalf("resolve: %v", errMsg.Error)
+	}
+	if model != "gemini-97.9-neon" || !reflect.DeepEqual(providers, []string{"vertex"}) {
+		t.Fatalf("got %q %v, want %q [vertex]", model, providers, "gemini-97.9-neon")
+	}
+	if _, errScope := h.scopeExecutionProviders(coreusage.WithAPIKey(context.Background(), "agy"), "gemini", providers, model); errScope == nil {
+		t.Fatal("antigravity scope allowed a Vertex model")
+	}
+}
+
 // A resolved variant still goes through the client's scope, exactly as the
 // execution paths call it: on the resolved name and providers.
 func TestAntigravityEffortVariantStaysInScope(t *testing.T) {
