@@ -6,17 +6,16 @@ package management
 // bearer. A user's client key works there too, never on another management
 // route:
 //
-//   - auth-files lists only the codex, claude, xai and antigravity accounts
-//     whose provider serves a model the key may use, trimmed to what T3 reads,
+//   - auth-files lists only the codex, claude and xai accounts whose provider
+//     serves a model the key may use, trimmed to what T3 reads,
 //     plus one account per quota window of the key (or its user) that has a
 //     limit, answered in Grok's usage shape.
 //   - api-call never runs the generic api-call. It builds the request itself:
 //     the (method, URL) must be one of the usage requests T3 makes for that
 //     account's provider; skid sets every header itself, as T3 does, with the
-//     token in Authorization only; the Antigravity body is the account's own
-//     project; redirects are not followed; and only the status and body come
-//     back. Answers are cached for a minute, so several users' T3 polls do not
-//     run into a provider's rate limit.
+//     token in Authorization only; redirects are not followed; and only the
+//     status and body come back. Answers are cached for a minute, so several
+//     users' T3 polls do not run into a provider's rate limit.
 //   - Any other management route, and reset-quota, refuse a user key.
 //
 // Any other client credential (a disabled or deleted user key, a session, a
@@ -38,7 +37,6 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
@@ -70,10 +68,6 @@ var hubRequests = map[string][]hubRequest{
 	"xai": {
 		{http.MethodGet, grokUsageHost, grokUsagePath, []string{"", "format=credits"}},
 	},
-	"antigravity": {
-		{http.MethodPost, "daily-cloudcode-pa.googleapis.com", "/v1internal:retrieveUserQuotaSummary", []string{""}},
-		{http.MethodGet, "www.googleapis.com", "/oauth2/v2/userinfo", []string{""}},
-	},
 }
 
 // claudeUsageUserAgent is the Claude Code user agent T3 sends for Claude's
@@ -100,9 +94,6 @@ func hubHeaders(provider string, auth *coreauth.Auth) http.Header {
 		header.Set("x-xai-token-auth", "xai-grok-cli")
 		header.Set("x-grok-client-version", version)
 		header.Set("User-Agent", "grok-cli/"+version)
-	case "antigravity":
-		header.Set("Content-Type", "application/json")
-		header.Set("User-Agent", misc.AntigravityUserAgent())
 	}
 	return header
 }
@@ -182,8 +173,8 @@ func hubProvider(auth *coreauth.Auth) string {
 }
 
 // hubAccount returns the account's trimmed auth-files entry when the key may
-// read it: an enabled codex, claude, xai or antigravity account the list
-// shows, whose provider serves a model the key may use. auth-files and
+// read it: an enabled codex, claude or xai account the list shows, whose
+// provider serves a model the key may use. auth-files and
 // api-call admit accounts by this one test.
 // hubScopes are the scopes the key's requests pass: its user's, its own, and
 // an access.model-scopes rule that names the key. Rules picked by headers
@@ -394,9 +385,6 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 		if err != nil {
 			return nil, err
 		}
-		if provider == "antigravity" && method == http.MethodGet {
-			respBody = trimUserInfo(respBody)
-		}
 		if status >= 200 && status < 300 {
 			hubCachePut(cacheKey, status, respBody)
 		}
@@ -467,19 +455,6 @@ func (h *Handler) hubDo(ctx context.Context, auth *coreauth.Auth, method string,
 		return 0, "", err
 	}
 	return resp.StatusCode, string(raw), nil
-}
-
-// trimUserInfo keeps the account ID T3 fingerprints an Antigravity login by.
-func trimUserInfo(body string) string {
-	id := ojson.Get(body, "id")
-	if !id.Exists() {
-		return `{}`
-	}
-	doc := ojson.NewDoc([]byte(`{}`))
-	if doc.Set("id", id.String()) != nil {
-		return `{}`
-	}
-	return string(doc.Bytes())
 }
 
 func hubCacheGet(key string) (int, string, bool) {

@@ -103,6 +103,15 @@ func parseLastRefreshValue(v any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// antigravityUsageUnsupported reports the Antigravity login. Google flags
+// accounts that call its internal Cloud Code APIs and exposes no quota API to
+// external clients (pingdotgg/t3code#43026), so the legacy (v0) list, which
+// usage readers consume, leaves it out. The v8 credentials list still shows
+// it, for the dashboard.
+func antigravityUsageUnsupported(auth *coreauth.Auth) bool {
+	return auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity")
+}
+
 func (h *Handler) ListAuthFiles(c *gin.Context) {
 	if h == nil {
 		c.JSON(500, gin.H{"error": "handler not initialized"})
@@ -135,6 +144,9 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 			if !matchesAuthFileLookup(auth, nameFilter, authIndexFilter) || !isAuthFileListable(auth) {
 				continue
 			}
+			if !quota.v8 && antigravityUsageUnsupported(auth) {
+				continue
+			}
 			matching = append(matching, auth)
 		}
 		sort.Slice(matching, func(i, j int) bool {
@@ -158,6 +170,9 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 	files := make([]gin.H, 0, len(auths))
 	for _, auth := range auths {
 		if !matchesAuthFileLookup(auth, nameFilter, authIndexFilter) {
+			continue
+		}
+		if !quota.v8 && antigravityUsageUnsupported(auth) {
 			continue
 		}
 		if entry := h.buildAuthFileEntry(auth, quota); entry != nil {

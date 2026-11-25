@@ -124,6 +124,10 @@ func (h *Handler) APICall(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid url"})
 		return
 	}
+	if isAntigravityInternalURL(parsedURL) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Antigravity exposes no quota API to external clients; skid does not call Google's internal APIs"})
+		return
+	}
 
 	requestProxyURL := strings.TrimSpace(body.ProxyURL)
 	if requestProxyURL != "" {

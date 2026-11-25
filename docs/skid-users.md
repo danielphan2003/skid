@@ -156,18 +156,21 @@ T3 Code's `cliproxy` usage source sends its "management key" as a bearer to
 `GET /v0/management/auth-files` and `POST /v0/management/api-call`. A user's
 key works there in place of the management key:
 
-- `auth-files` lists the enabled `codex`, `claude`, `xai` and `antigravity`
-  accounts whose provider serves a model the key (and its user) may use, with
-  only the fields T3 reads, plus one `xai` account per quota window that has a
-  limit (the fuller of the key's and the user's), named `skid daily limit` and
+- `auth-files` lists the enabled `codex`, `claude` and `xai` accounts whose
+  provider serves a model the key (and its user) may use, with only the fields
+  T3 reads, plus one `xai` account per quota window that has a limit (the fuller of the key's and the user's), named `skid daily limit` and
   so on, which T3 shows under Grok. With `SKID_T3_OPENCODE_GO_AS_XAI`, the
   OpenCode Go windows are listed too when the key may use `opencode-go` and
   its user has not set `hide_opencode_go_windows`.
 - `api-call` only makes the usage requests T3 makes for those accounts. skid
   builds the request itself: the URL must be one of them, only known headers
-  pass, the account's token goes into `Authorization` only, Antigravity's
-  quota request carries the account's own project, redirects are not followed,
-  and only the status and body come back. Answers are cached for a minute.
+  pass, the account's token goes into `Authorization` only, redirects are not
+  followed, and only the status and body come back. Answers are cached for a
+  minute.
+- Antigravity is never listed or read: Google flags accounts that call its
+  internal Cloud Code quota APIs and exposes no quota API to external clients
+  (pingdotgg/t3code#43026). The generic `api-call` also refuses every
+  `/v1internal:` request to those hosts.
 - Every other management route, `reset-quota` included, answers 403 to a user
   key. Any other client credential (a disabled or deleted user key, a session,
   a key in `config.yaml`) answers 401 without counting toward the management

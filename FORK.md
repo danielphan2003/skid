@@ -262,8 +262,14 @@ API differs). On top of that:
   paginated form of the legacy list (`page`, `page_size`) leaves them out too.
   An `api-call` with a Go key only reaches the entry's own host; any other URL
   is refused, so the key never leaves for another service.
+- **Antigravity is not a usage source.** Google flags accounts that call its
+  internal Cloud Code quota APIs and Antigravity exposes no quota API to
+  external clients (pingdotgg/t3code#43026). The legacy auth-files list leaves
+  the login out, the user hub neither lists nor reads it, and the generic
+  `api-call` refuses every `/v1internal:` request to Google's Cloud Code hosts.
+  The v8 credentials list still shows the login, for the dashboard.
 - **Shown as Grok in T3, for now** (`internal/api/handlers/management/api_call_opencode_go.go`).
-  T3 reads only `codex`, `claude`, `xai` and `antigravity` accounts from a hub.
+  T3 reads only `codex`, `claude` and `xai` accounts from a hub.
   With `SKID_T3_OPENCODE_GO_AS_XAI=1` in skid's environment, the hub for skid
   user keys also lists each Go key as three `xai` accounts, one per usage
   window, because Grok's billing response (and T3's reader) holds one window:
