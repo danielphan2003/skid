@@ -223,7 +223,7 @@ func (h *Handler) hubAuthFiles(c *gin.Context, grant skidusers.Grant) {
 				files = append(files, entry)
 			}
 		}
-		if openCodeGoAsXAI() && skidusers.ProviderAllowed(opencodego.ProviderKey, h.hubScopes(grant)...) {
+		if openCodeGoAsXAI() && !grant.HideOpenCodeGoWindows && skidusers.ProviderAllowed(opencodego.ProviderKey, h.hubScopes(grant)...) {
 			for _, entry := range opencodeGoAuthFileEntries(auths, "", "", false, false, time.Now(), true) {
 				if entry["provider"] == "xai" {
 					files = append(files, trimHubEntry(entry))
