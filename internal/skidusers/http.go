@@ -34,15 +34,16 @@ type KeyView struct {
 
 // UserView is a user as the dashboard shows them.
 type UserView struct {
-	ID        string        `json:"id"`
-	Email     string        `json:"email"`
-	Name      string        `json:"name,omitempty"`
-	CreatedAt time.Time     `json:"created_at"`
-	Disabled  bool          `json:"disabled"`
-	Scope     *Scope        `json:"scope,omitempty"`
-	Limits    Limits        `json:"limits"`
-	Windows   []WindowUsage `json:"windows"`
-	Keys      []KeyView     `json:"keys"`
+	ID                    string        `json:"id"`
+	Email                 string        `json:"email"`
+	Name                  string        `json:"name,omitempty"`
+	CreatedAt             time.Time     `json:"created_at"`
+	Disabled              bool          `json:"disabled"`
+	Scope                 *Scope        `json:"scope,omitempty"`
+	Limits                Limits        `json:"limits"`
+	HideOpenCodeGoWindows bool          `json:"hide_opencode_go_windows,omitempty"`
+	Windows               []WindowUsage `json:"windows"`
+	Keys                  []KeyView     `json:"keys"`
 }
 
 func (s *Store) keyView(k Key) KeyView {
@@ -56,7 +57,8 @@ func (s *Store) keyView(k Key) KeyView {
 
 func (s *Store) userView(u User) UserView {
 	v := UserView{ID: u.ID, Email: u.Email, Name: u.Name, CreatedAt: u.CreatedAt, Disabled: u.Disabled,
-		Scope: u.Scope, Limits: u.Limits, Windows: s.UserWindows(u.ID, u.Limits), Keys: []KeyView{}}
+		Scope: u.Scope, Limits: u.Limits, HideOpenCodeGoWindows: u.HideOpenCodeGoWindows,
+		Windows: s.UserWindows(u.ID, u.Limits), Keys: []KeyView{}}
 	for _, k := range u.Keys {
 		v.Keys = append(v.Keys, s.keyView(k))
 	}
