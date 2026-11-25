@@ -35,7 +35,10 @@ func goIndex(t *testing.T, files []map[string]any, provider string) string {
 	return ""
 }
 
-func TestOpenCodeGoAsXAIListing(t *testing.T) {
+// The management list never carries the window aliases: T3 reads Go through
+// its own HTTP quota source. The hub for skid user keys still lists them
+// (TestHubListsOpenCodeGoWindowsForKeysThatMayUseGo).
+func TestOpenCodeGoManagementListHasNoXAIAliases(t *testing.T) {
 	router, _ := goTestHandler(t)
 	if _, files := listFiles(t, router, "/v0/management/auth-files"); len(files) != 2 {
 		t.Fatalf("without %s: %d files, want the two Go keys", openCodeGoAsXAIEnv, len(files))
@@ -43,28 +46,13 @@ func TestOpenCodeGoAsXAIListing(t *testing.T) {
 
 	t.Setenv(openCodeGoAsXAIEnv, "1")
 	body, files := listFiles(t, router, "/v0/management/auth-files")
-	if len(files) != 8 {
-		t.Fatalf("files = %d, want each Go key and its three windows: %s", len(files), body)
+	if len(files) != 2 {
+		t.Fatalf("files = %d, want only the two Go keys: %s", len(files), body)
 	}
-	emails := map[string]string{}
 	for _, file := range files {
-		if file["provider"] != "xai" {
-			continue
+		if file["provider"] != OpenCodeGoAuthFileProvider {
+			t.Fatalf("management list carried %v, want only Go keys", file)
 		}
-		id, _ := file["id"].(string)
-		index, _ := file["auth_index"].(string)
-		if !strings.Contains(id, ":xai:") || !strings.Contains(index, openCodeGoXAIIndexSeparator) {
-			t.Fatalf("xai entry %v", file)
-		}
-		emails[file["email"].(string)] = index
-	}
-	for _, want := range []string{"OpenCode Go 5h", "OpenCode Go weekly", "OpenCode Go monthly", "OpenCode Go 2 5h", "OpenCode Go 2 monthly"} {
-		if _, ok := emails[want]; !ok {
-			t.Fatalf("no %q in xai emails %v", want, emails)
-		}
-	}
-	if len(emails) != 6 {
-		t.Fatalf("xai emails = %v, want six distinct", emails)
 	}
 	if strings.Contains(body, testGoKey) {
 		t.Fatalf("auth-files leaked a key: %s", body)
@@ -74,15 +62,21 @@ func TestOpenCodeGoAsXAIListing(t *testing.T) {
 	}
 }
 
-func xaiIndex(t *testing.T, files []map[string]any, email string) string {
+// goXAIIndex returns the auth index of a Go key's window alias. The management
+// list no longer carries the aliases, so the tests spell the index the way the
+// user hub hands it to T3.
+func goXAIIndex(t *testing.T, files []map[string]any, ordinal int, window string) string {
 	t.Helper()
+	var keys []string
 	for _, file := range files {
-		if file["provider"] == "xai" && file["email"] == email {
-			return file["auth_index"].(string)
+		if file["provider"] == OpenCodeGoAuthFileProvider && file["disabled"] == false {
+			keys = append(keys, file["auth_index"].(string))
 		}
 	}
-	t.Fatalf("no xai account %q in %v", email, files)
-	return ""
+	if ordinal < 1 || ordinal > len(keys) {
+		t.Fatalf("no Go key %d in %v", ordinal, files)
+	}
+	return keys[ordinal-1] + openCodeGoXAIIndexSeparator + window
 }
 
 // T3 reads an xai account's usage from Grok's billing URL. For a Go window's
@@ -102,21 +96,22 @@ func TestOpenCodeGoAsXAIGrokUsage(t *testing.T) {
 	_, files := listFiles(t, router, "/v0/management/auth-files")
 
 	cases := []struct {
-		email, periodType, start, end string
-		percent                       float64
+		ordinal                        int
+		window, periodType, start, end string
+		percent                        float64
 	}{
-		{"OpenCode Go 5h", "USAGE_PERIOD_TYPE_ROLLING", "2099-01-01T00:00:00Z", "2099-01-01T05:00:00Z", 2},
-		{"OpenCode Go weekly", "USAGE_PERIOD_TYPE_WEEKLY", "2098-12-29T00:00:00Z", "2099-01-05T00:00:00Z", 48},
-		{"OpenCode Go monthly", "USAGE_PERIOD_TYPE_MONTHLY", "2098-12-20T00:00:00Z", "2099-01-20T00:00:00Z", 45},
+		{1, "rolling", "USAGE_PERIOD_TYPE_ROLLING", "2099-01-01T00:00:00Z", "2099-01-01T05:00:00Z", 2},
+		{1, "weekly", "USAGE_PERIOD_TYPE_WEEKLY", "2098-12-29T00:00:00Z", "2099-01-05T00:00:00Z", 48},
+		{1, "monthly", "USAGE_PERIOD_TYPE_MONTHLY", "2098-12-20T00:00:00Z", "2099-01-20T00:00:00Z", 45},
 	}
 	for _, tc := range cases {
 		gotAuth, gotPath = "", ""
-		code, response, raw := postAPICall(t, router, xaiIndex(t, files, tc.email), grokUsageURL)
+		code, response, raw := postAPICall(t, router, goXAIIndex(t, files, tc.ordinal, tc.window), grokUsageURL)
 		if code != http.StatusOK || response.StatusCode != http.StatusOK {
-			t.Fatalf("%s: api-call = %d %s", tc.email, code, raw)
+			t.Fatalf("%s: api-call = %d %s", tc.window, code, raw)
 		}
 		if gotAuth != "Bearer "+testGoKey || gotPath != "/zen/go/v1/usage" {
-			t.Fatalf("%s: Go usage request: %q %q", tc.email, gotAuth, gotPath)
+			t.Fatalf("%s: Go usage request: %q %q", tc.window, gotAuth, gotPath)
 		}
 		var grok struct {
 			Config struct {
@@ -131,7 +126,7 @@ func TestOpenCodeGoAsXAIGrokUsage(t *testing.T) {
 		}
 		period := grok.Config.CurrentPeriod
 		if grok.Config.CreditUsagePercent != tc.percent || period.Type != tc.periodType || period.Start != tc.start || period.End != tc.end {
-			t.Fatalf("%s: grok usage = %s", tc.email, response.Body)
+			t.Fatalf("%s: grok usage = %s", tc.window, response.Body)
 		}
 	}
 }
@@ -145,7 +140,7 @@ func TestOpenCodeGoXAIAccountOnlyAnswersGrokUsage(t *testing.T) {
 	t.Setenv(openCodeGoAsXAIEnv, "1")
 	router, _ := goTestHandler(t)
 	_, files := listFiles(t, router, "/v0/management/auth-files")
-	index := xaiIndex(t, files, "OpenCode Go weekly")
+	index := goXAIIndex(t, files, 1, "weekly")
 
 	if code, _, raw := postAPICall(t, router, index, other.URL+"/steal"); code != http.StatusBadRequest {
 		t.Fatalf("api-call = %d %s, want 400", code, raw)

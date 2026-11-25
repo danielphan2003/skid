@@ -24,7 +24,12 @@ const OpenCodeGoAuthFileProvider = "opencode-go"
 // The v8 credentials list keeps leaving them out: the management panel reads
 // Go keys from the openai-compatibility config and would show them twice.
 // An entry carries the key's ID, auth index and state, never the key.
-func opencodeGoAuthFileEntries(auths []*coreauth.Auth, name, authIndex string, v8 bool, cooldownsKnown bool, now time.Time) []gin.H {
+//
+// With xaiAliases, each key is also listed as an xai account for each of its
+// usage windows (see openCodeGoAsXAIEnv). The hub for skid user keys asks for
+// them; the management list does not, because T3 Code reads Go from its own
+// HTTP quota source now (factory's docs/cliproxyapi.md).
+func opencodeGoAuthFileEntries(auths []*coreauth.Auth, name, authIndex string, v8 bool, cooldownsKnown bool, now time.Time, xaiAliases bool) []gin.H {
 	if v8 {
 		return nil
 	}
@@ -71,7 +76,7 @@ func opencodeGoAuthFileEntries(auths []*coreauth.Auth, name, authIndex string, v
 		}
 		entries = append(entries, entry)
 		keys++
-		if openCodeGoAsXAI() {
+		if xaiAliases && openCodeGoAsXAI() {
 			for _, window := range openCodeGoXAIWindows {
 				entries = append(entries, opencodeGoAsXAIEntry(entry, keys, window))
 			}
