@@ -129,6 +129,8 @@ func firstAuthFileEntry(t *testing.T, h *Handler) map[string]any {
 	rec := httptest.NewRecorder()
 	ginCtx, _ := gin.CreateTestContext(rec)
 	ginCtx.Request = httptest.NewRequest(http.MethodGet, "/v0/management/auth-files", nil)
+	// The v8 credentials list still carries Antigravity; the legacy list does not.
+	ginCtx.Set(ConfigV8ContextKey, true)
 
 	h.ListAuthFiles(ginCtx)
 

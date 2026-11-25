@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
@@ -19,14 +18,10 @@ import (
 )
 
 const (
-	hubAdminKey      = "hub-test-management-key"
-	hubConfigKey     = "hub-test-config-client-key"
-	hubAGToken       = "ya29.hub-test-antigravity-token"
-	hubClaudeToken   = "sk-ant-oat-hub-test-claude-token"
-	hubAGProject     = "hub-test-project"
-	hubAGSummaryURL  = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
-	hubClaudeUsage   = "https://api.anthropic.com/api/oauth/usage"
-	hubGoogleProfile = "https://www.googleapis.com/oauth2/v2/userinfo"
+	hubAdminKey    = "hub-test-management-key"
+	hubConfigKey   = "hub-test-config-client-key"
+	hubClaudeToken = "sk-ant-oat-hub-test-claude-token"
+	hubClaudeUsage = "https://api.anthropic.com/api/oauth/usage"
 )
 
 // lastHubHandler is the handler hubTestRouter built last.
@@ -50,9 +45,6 @@ func (r *hubRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.body = append(r.body, body)
 	r.mu.Unlock()
 	answer := `{"ok":true}`
-	if req.URL.Path == "/oauth2/v2/userinfo" {
-		answer = `{"id":"1234","email":"owner@example.com","name":"Owner","picture":"x"}`
-	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Set-Cookie": {"secret=1"}},
 		Body: io.NopCloser(strings.NewReader(answer)), Request: req}, nil
 }
@@ -73,27 +65,26 @@ func (r *hubRecorder) count() int {
 	return len(r.seen)
 }
 
-// hubTestRouter has a Claude and an Antigravity account, and a user whose
-// key may use only Antigravity's Gemini models, with a daily limit.
+// hubTestRouter has a Claude account, an Antigravity account the hub must not
+// list, and a user with a daily limit whose key has no model scope.
 func hubTestRouter(t *testing.T) (*gin.Engine, string, *hubRecorder, *skidusers.Store) {
 	t.Helper()
 	t.Setenv("MANAGEMENT_PASSWORD", "")
 	gin.SetMode(gin.TestMode)
 	manager := coreauth.NewManager(nil, nil, nil)
-	expires := time.Now().Add(time.Hour).Format(time.RFC3339)
 	registerAuthForLookupTest(t, manager, &coreauth.Auth{ID: "hub-claude", Provider: "claude", Status: coreauth.StatusActive,
 		Attributes: map[string]string{"path": "/nonexistent/hub-claude.json", coreauth.AttributeAuthKind: coreauth.AuthKindOAuth},
 		Metadata:   map[string]any{"access_token": hubClaudeToken, "email": "claude@example.com"}})
 	registerAuthForLookupTest(t, manager, &coreauth.Auth{ID: "hub-antigravity", Provider: "antigravity", Status: coreauth.StatusActive,
 		Attributes: map[string]string{"path": "/nonexistent/hub-antigravity.json", coreauth.AttributeAuthKind: coreauth.AuthKindOAuth},
-		Metadata:   map[string]any{"access_token": hubAGToken, "expired": expires, "project_id": hubAGProject, "email": "ag@example.com"}})
-	// An Antigravity API key account: never listed, never reachable.
-	registerAuthForLookupTest(t, manager, &coreauth.Auth{ID: "hub-ag-apikey", Provider: "antigravity", Status: coreauth.StatusActive,
-		Attributes: map[string]string{"path": "/nonexistent/hub-ag-apikey.json", coreauth.AttributeAuthKind: coreauth.AuthKindAPIKey, "api_key": "AIza-hub-test-api-key"}})
+		Metadata:   map[string]any{"access_token": "ya29.hub-test-antigravity-token", "project_id": "hub-test-project", "email": "ag@example.com"}})
+	// A Claude API key account: listed, never reachable through the hub.
+	registerAuthForLookupTest(t, manager, &coreauth.Auth{ID: "hub-claude-apikey", Provider: "claude", Status: coreauth.StatusActive,
+		Attributes: map[string]string{"path": "/nonexistent/hub-claude-apikey.json", coreauth.AttributeAuthKind: coreauth.AuthKindAPIKey, "api_key": "sk-ant-hub-test-api-key"}})
 	reg := registry.GetGlobalRegistry()
 	reg.RegisterClient("hub-claude", "claude", []*registry.ModelInfo{{ID: "claude-hub-test", OwnedBy: "anthropic"}})
-	reg.RegisterClient("hub-antigravity", "antigravity", []*registry.ModelInfo{{ID: "gemini-hub-test", OwnedBy: "antigravity"}})
-	t.Cleanup(func() { reg.UnregisterClient("hub-claude"); reg.UnregisterClient("hub-antigravity") })
+	reg.RegisterClient("hub-gemini-models", "antigravity", []*registry.ModelInfo{{ID: "gemini-hub-test", OwnedBy: "antigravity"}})
+	t.Cleanup(func() { reg.UnregisterClient("hub-claude"); reg.UnregisterClient("hub-gemini-models") })
 
 	store, err := skidusers.Open(t.TempDir())
 	if err != nil {
@@ -102,8 +93,7 @@ func hubTestRouter(t *testing.T) (*gin.Engine, string, *hubRecorder, *skidusers.
 	t.Cleanup(skidusers.UseForTest(store))
 	email := "friend@example.com"
 	u, _ := store.CreateUser(skidusers.UserPatch{Email: &email})
-	_, secret, _ := store.CreateKey(u.ID, skidusers.KeyPatch{Scope: &skidusers.Scope{Models: []string{"gemini-*"}},
-		Limits: &skidusers.Limits{Daily: 1000}})
+	_, secret, _ := store.CreateKey(u.ID, skidusers.KeyPatch{Limits: &skidusers.Limits{Daily: 1000}})
 
 	recorder := &hubRecorder{}
 	hubTestTransport = recorder
@@ -164,11 +154,11 @@ func TestHubListsOnlyTheKeysAccountsAndItsLimits(t *testing.T) {
 	for _, f := range files {
 		byProvider[f["provider"].(string)] = append(byProvider[f["provider"].(string)], f)
 	}
-	if len(byProvider["claude"]) != 0 {
-		t.Fatalf("a Gemini-only key sees the Claude account: %v", files)
+	if len(byProvider["claude"]) != 1 {
+		t.Fatalf("claude accounts = %v", byProvider["claude"])
 	}
-	if len(byProvider["antigravity"]) != 1 || byProvider["antigravity"][0]["project_id"] != hubAGProject {
-		t.Fatalf("antigravity accounts = %v", byProvider["antigravity"])
+	if len(byProvider["antigravity"]) != 0 {
+		t.Fatalf("the hub lists Antigravity: %v", byProvider["antigravity"])
 	}
 	if len(byProvider["xai"]) != 1 || byProvider["xai"][0]["email"] != "skid daily limit" {
 		t.Fatalf("quota accounts = %v", byProvider["xai"])
@@ -182,58 +172,48 @@ func TestHubListsOnlyTheKeysAccountsAndItsLimits(t *testing.T) {
 			}
 		}
 	}
-	// The admin still sees everything.
-	if all := hubFiles(t, router, hubAdminKey); len(all) < 2 {
-		t.Fatalf("admin list = %v", all)
+	// The admin list also leaves Antigravity out, for old usage readers.
+	for _, f := range hubFiles(t, router, hubAdminKey) {
+		if f["provider"] == "antigravity" {
+			t.Fatalf("the legacy list carries Antigravity: %v", f)
+		}
 	}
 }
 
 func TestHubBuildsTheUsageRequestItself(t *testing.T) {
-	router, secret, recorder, _ := hubTestRouter(t)
-	var agIndex, quotaIndex string
+	router, secret, recorder, store := hubTestRouter(t)
+	var claudeIndex, quotaIndex string
 	for _, f := range hubFiles(t, router, secret) {
 		switch f["provider"] {
-		case "antigravity":
-			agIndex = f["auth_index"].(string)
+		case "claude":
+			claudeIndex = f["auth_index"].(string)
 		case "xai":
 			quotaIndex = f["auth_index"].(string)
 		}
 	}
 
-	// The project is the account's own, whatever the body says, and nothing
-	// but known headers passes; the token goes into Authorization only.
-	body := apiCallBody(agIndex, http.MethodPost, hubAGSummaryURL, map[string]string{
-		"Authorization": "Bearer $TOKEN$", "Content-Type": "application/json", "Host": "evil.example.com",
-		"X-Evil": "$TOKEN$", "User-Agent": "antigravity/1.0 linux/x64"}, `{"project":"$TOKEN$"}`)
-	rec := hubDo(router, http.MethodPost, "/v0/management/api-call", secret, body)
+	// skid sets every header itself: the client's are ignored, the token goes
+	// into Authorization only, and the provider's own headers are the ones T3
+	// sends.
+	rec := hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(claudeIndex, http.MethodGet, hubClaudeUsage, map[string]string{
+		"Authorization": "Bearer $TOKEN$", "Host": "evil.example.com", "X-Evil": "$TOKEN$", "User-Agent": "evil"}, ""))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("summary = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("claude usage = %d %s", rec.Code, rec.Body.String())
 	}
-	req, sent := recorder.last(t)
-	if req.Host != "" && req.Host != "daily-cloudcode-pa.googleapis.com" {
+	req, _ := recorder.last(t)
+	if req.Host != "" && req.Host != "api.anthropic.com" {
 		t.Fatalf("Host = %q", req.Host)
 	}
-	if sent != `{"project":"`+hubAGProject+`"}` {
-		t.Fatalf("body = %s", sent)
-	}
-	// skid sets every header itself: the client's are ignored.
-	if req.Header.Get("Authorization") != "Bearer "+hubAGToken || req.Header.Get("X-Evil") != "" ||
-		!strings.HasPrefix(req.Header.Get("User-Agent"), "antigravity/") || req.Header.Get("User-Agent") == "antigravity/1.0 linux/x64" {
+	if req.Header.Get("Authorization") != "Bearer "+hubClaudeToken || req.Header.Get("X-Evil") != "" ||
+		req.Header.Get("User-Agent") != "claude-code/2.1.273" || req.Header.Get("anthropic-beta") != "oauth-2025-04-20" {
 		t.Fatalf("headers = %v", req.Header)
 	}
-	if strings.Contains(rec.Body.String(), "Set-Cookie") || strings.Contains(rec.Body.String(), hubAGToken) {
+	if strings.Contains(rec.Body.String(), "Set-Cookie") || strings.Contains(rec.Body.String(), hubClaudeToken) {
 		t.Fatalf("response carries headers or the token: %s", rec.Body.String())
 	}
 
-	// Google's profile comes back trimmed to the account ID.
-	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(agIndex, http.MethodGet, hubGoogleProfile, nil, ""))
-	var reply apiCallResponse
-	_ = json.Unmarshal(rec.Body.Bytes(), &reply)
-	if reply.Body != `{"id":"1234"}` {
-		t.Fatalf("userinfo = %s", rec.Body.String())
-	}
-
 	// The key's limit, in Grok's shape, without leaving skid.
+	var reply apiCallResponse
 	before := recorder.count()
 	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(quotaIndex, http.MethodGet, grokUsageURL, nil, ""))
 	_ = json.Unmarshal(rec.Body.Bytes(), &reply)
@@ -241,38 +221,33 @@ func TestHubBuildsTheUsageRequestItself(t *testing.T) {
 		t.Fatalf("quota window = %s", rec.Body.String())
 	}
 
-	refused := []struct{ name, body string }{
-		{"another host", apiCallBody(agIndex, http.MethodGet, "https://evil.example.com/oauth2/v2/userinfo", nil, "")},
-		{"another path", apiCallBody(agIndex, http.MethodGet, "https://www.googleapis.com/oauth2/v2/tokeninfo", nil, "")},
-		{"an encoded path", apiCallBody(agIndex, http.MethodGet, "https://www.googleapis.com/oauth2/v2/%75serinfo", nil, "")},
-		{"a port", apiCallBody(agIndex, http.MethodGet, "https://www.googleapis.com:8443/oauth2/v2/userinfo", nil, "")},
-		{"plain http", apiCallBody(agIndex, http.MethodGet, "http://www.googleapis.com/oauth2/v2/userinfo", nil, "")},
-		{"another method", apiCallBody(agIndex, http.MethodDelete, hubGoogleProfile, nil, "")},
-		{"an out-of-scope account", apiCallBody("hub-claude-index-guess", http.MethodGet, hubClaudeUsage, nil, "")},
-		{"a limit at another URL", apiCallBody("skid-quota:daily", http.MethodGet, hubClaudeUsage, nil, "")},
+	// A Gemini-only key cannot read Claude usage.
+	_, geminiOnly, errKey := store.CreateKey(store.Users()[0].ID, skidusers.KeyPatch{Scope: &skidusers.Scope{Models: []string{"gemini-*"}}})
+	if errKey != nil {
+		t.Fatal(errKey)
+	}
+	refused := []struct{ name, bearer, body string }{
+		{"another host", secret, apiCallBody(claudeIndex, http.MethodGet, "https://evil.example.com/api/oauth/usage", nil, "")},
+		{"another path", secret, apiCallBody(claudeIndex, http.MethodGet, "https://api.anthropic.com/api/oauth/token", nil, "")},
+		{"an encoded path", secret, apiCallBody(claudeIndex, http.MethodGet, "https://api.anthropic.com/api/oauth/%75sage", nil, "")},
+		{"a port", secret, apiCallBody(claudeIndex, http.MethodGet, "https://api.anthropic.com:8443/api/oauth/usage", nil, "")},
+		{"plain http", secret, apiCallBody(claudeIndex, http.MethodGet, "http://api.anthropic.com/api/oauth/usage", nil, "")},
+		{"another method", secret, apiCallBody(claudeIndex, http.MethodDelete, hubClaudeUsage, nil, "")},
+		{"an out-of-scope key", geminiOnly, apiCallBody(claudeIndex, http.MethodGet, hubClaudeUsage, nil, "")},
+		{"a limit at another URL", secret, apiCallBody("skid-quota:daily", http.MethodGet, hubClaudeUsage, nil, "")},
 	}
 	for _, tc := range refused {
 		count := recorder.count()
-		rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret, tc.body)
+		rec = hubDo(router, http.MethodPost, "/v0/management/api-call", tc.bearer, tc.body)
 		if rec.Code != http.StatusForbidden || recorder.count() != count {
 			t.Errorf("%s: status %d, outbound %d -> %d: %s", tc.name, rec.Code, count, recorder.count(), rec.Body.String())
 		}
 	}
-	// The Claude account by its real index is out of the key's scope too.
-	var claudeIndex string
-	for _, f := range hubFiles(t, router, hubAdminKey) {
-		if f["provider"] == "claude" {
-			claudeIndex = f["auth_index"].(string)
-		}
-	}
-	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(claudeIndex, http.MethodGet, hubClaudeUsage, nil, ""))
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("out-of-scope Claude account: %d %s", rec.Code, rec.Body.String())
-	}
+
 	// An in-scope API key account is never reachable: its key stays put.
 	var apiKeyIndex string
 	for _, f := range hubFiles(t, router, hubAdminKey) {
-		if f["id"] == "hub-ag-apikey" {
+		if f["id"] == "hub-claude-apikey" {
 			apiKeyIndex = f["auth_index"].(string)
 		}
 	}
@@ -280,12 +255,12 @@ func TestHubBuildsTheUsageRequestItself(t *testing.T) {
 		t.Fatal("the admin list lacks the API key account")
 	}
 	count := recorder.count()
-	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(apiKeyIndex, http.MethodGet, hubGoogleProfile, nil, ""))
+	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(apiKeyIndex, http.MethodGet, hubClaudeUsage, nil, ""))
 	if rec.Code != http.StatusForbidden || recorder.count() != count {
 		t.Fatalf("API key account: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = hubDo(router, http.MethodPost, "/v0/management/api-call", secret,
-		`{"auth_index":"`+agIndex+`","method":"GET","url":"`+hubGoogleProfile+`","proxy_url":"http://evil.example.com:8080"}`)
+		`{"auth_index":"`+claudeIndex+`","method":"GET","url":"`+hubClaudeUsage+`","proxy_url":"http://evil.example.com:8080"}`)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("proxy_url accepted: %d", rec.Code)
 	}
@@ -327,14 +302,14 @@ func TestHubKeepsUserKeysOffOtherRoutesWithoutBanning(t *testing.T) {
 
 func TestHubCacheIgnoresURLSpelling(t *testing.T) {
 	router, secret, recorder, _ := hubTestRouter(t)
-	var agIndex string
+	var claudeIndex string
 	for _, f := range hubFiles(t, router, secret) {
-		if f["provider"] == "antigravity" {
-			agIndex = f["auth_index"].(string)
+		if f["provider"] == "claude" {
+			claudeIndex = f["auth_index"].(string)
 		}
 	}
-	for _, spelling := range []string{hubGoogleProfile, "https://WWW.googleapis.com/oauth2/v2/userinfo", hubGoogleProfile + "?"} {
-		if rec := hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(agIndex, http.MethodGet, spelling, nil, "")); rec.Code != http.StatusOK {
+	for _, spelling := range []string{hubClaudeUsage, "https://API.anthropic.com/api/oauth/usage", hubClaudeUsage + "?"} {
+		if rec := hubDo(router, http.MethodPost, "/v0/management/api-call", secret, apiCallBody(claudeIndex, http.MethodGet, spelling, nil, "")); rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", spelling, rec.Code, rec.Body.String())
 		}
 	}
@@ -347,7 +322,7 @@ func TestHubCacheIgnoresURLSpelling(t *testing.T) {
 // Go's models, under the provider key Go's models are registered with.
 func TestHubListsOpenCodeGoWindowsForKeysThatMayUseGo(t *testing.T) {
 	t.Setenv(openCodeGoAsXAIEnv, "1")
-	router, geminiOnly, _, store := hubTestRouter(t)
+	router, unscoped, _, store := hubTestRouter(t)
 	goAuth := &coreauth.Auth{ID: "openai-compatibility:opencode-go:hubtest", Provider: opencodego.ProviderKey, Label: "opencode-go",
 		Status: coreauth.StatusActive, Attributes: map[string]string{"api_key": testGoKey,
 			"base_url": "https://opencode.ai/inference/go/openai/v1", "compat_name": "opencode-go", "provider_key": opencodego.ProviderKey}}
@@ -356,7 +331,7 @@ func TestHubListsOpenCodeGoWindowsForKeysThatMayUseGo(t *testing.T) {
 	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(goAuth.ID) })
 
 	u := store.Users()[0]
-	_, unscoped, err := store.CreateKey(u.ID, skidusers.KeyPatch{})
+	_, geminiOnly, err := store.CreateKey(u.ID, skidusers.KeyPatch{Scope: &skidusers.Scope{Models: []string{"gemini-*"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +362,7 @@ func TestHubListsOpenCodeGoWindowsForKeysThatMayUseGo(t *testing.T) {
 	for _, f := range hubFiles(t, router, unscoped) {
 		providers[f["provider"].(string)]++
 	}
-	if providers["claude"] != 1 || providers["antigravity"] != 1 {
-		t.Fatalf("hiding Go's windows also dropped an account: %v", providers)
+	if providers["claude"] != 1 || providers["antigravity"] != 0 {
+		t.Fatalf("hiding Go's windows changed the other accounts: %v", providers)
 	}
 }
