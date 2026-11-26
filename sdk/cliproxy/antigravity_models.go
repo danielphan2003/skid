@@ -2962,6 +2962,9 @@ func (s *Service) antigravityModelsForHintsWithConfig(auth *coreauth.Auth, hints
 }
 
 func (s *Service) asyncProbeAntigravityCapabilities(ctx context.Context, auth *coreauth.Auth, providerKey string) {
+	if agyBackend { // skid: no fetchAvailableModels; agy lists the models
+		return
+	}
 	s.queueAntigravityModelRefresh(ctx, auth, providerKey)
 }
 

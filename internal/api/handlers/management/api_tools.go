@@ -283,6 +283,9 @@ func (h *Handler) resolveTokenForAuth(ctx context.Context, auth *coreauth.Auth, 
 	}
 
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
+		if agyBackend { // skid: agy holds the login; there is no token to lend
+			return "", errAgyHoldsAntigravityLogin
+		}
 		token, errToken := h.refreshAntigravityOAuthAccessToken(ctx, auth, requestProxyURL)
 		return token, errToken
 	}
