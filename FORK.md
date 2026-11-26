@@ -155,7 +155,11 @@ websockets for Codex.
   `-xhigh` variant, in that order, provided Antigravity alone serves that variant, so a
   model never moves to another subscription. A thinking suffix is kept, the
   client's scope still applies to the variant, and listings are unchanged. New
-  Gemini models work without an `oauth-model-alias` entry. Upstream code
+  Gemini models work without an `oauth-model-alias` entry. Since v8.1.3,
+  upstream's Antigravity executor sends the variant that matches the requested
+  effort (`selectThinkingVariant`), after the scope check, so a `models` or
+  `excluded-models` pattern on an effort suffix (`gemini-*-xhigh`) does not
+  limit the effort; `oauth-excluded-models` is what keeps a variant out. Upstream code
   touched: one fallback in `getRequestDetailsWithOptions`
   (`handlers_routing.go`).
 
@@ -332,7 +336,12 @@ v<upstream>-skid.<n>`.
 
 Known upstream failure: `TestServerResponsesWebsocketReauthorizesEachTurn` in
 `internal/api` fails on unmodified v8.0.67 too (its temp directory is still
-being written when cleanup runs), so it does not block a sync.
+being written when cleanup runs), so it does not block a sync. Outside the
+test set above, three `internal/runtime/executor` tests fail on unmodified
+v8.1.3, because upstream changed the behaviour they assert without updating
+them: `TestIssue7000AntigravityAliasesPreserveOtherFieldsAndToolChoice`,
+`TestApplyPatchActualProviderErrorAndEOF/antigravity/empty` and
+`TestApplyPatchRepairResponsesSourceTerminalHTTP/meta/response.done`.
 
 GitHub Actions are enabled on this repository for two workflows only:
 `upstream-sync` (below) and `setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`), which runs
