@@ -337,11 +337,16 @@ v<upstream>-skid.<n>`.
 Known upstream failure: `TestServerResponsesWebsocketReauthorizesEachTurn` in
 `internal/api` fails on unmodified v8.0.67 too (its temp directory is still
 being written when cleanup runs), so it does not block a sync. Outside the
-test set above, three `internal/runtime/executor` tests fail on unmodified
-v8.1.3, because upstream changed the behaviour they assert without updating
-them: `TestIssue7000AntigravityAliasesPreserveOtherFieldsAndToolChoice`,
-`TestApplyPatchActualProviderErrorAndEOF/antigravity/empty` and
-`TestApplyPatchRepairResponsesSourceTerminalHTTP/meta/response.done`.
+test set above, some `internal/runtime/executor` and `internal/pluginhost`
+upstream tests failed now and then on the v8.1.4 merge when the whole package
+ran under load, and passed 20 runs out of 20 on their own, on the merge and on
+unmodified v8.1.4: `TestAntigravityManagerExecuteAndStream_ToppedUpCreditsRecoverDuringQuotaCooldown`,
+`TestAntigravityThinkingGroupsReviewGenericFeedback`,
+`TestHomeExecutorDispatchLifecycleRejections` and
+`TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure`
+(the last one fails the same way on unmodified v8.1.4). skid's code does not
+reach them. Rerun the package before treating one as a regression. The three
+executor tests that failed on v8.1.3 pass since v8.1.4.
 
 GitHub Actions are enabled on this repository for two workflows only:
 `upstream-sync` (below) and `setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`), which runs
