@@ -346,7 +346,10 @@ unmodified v8.1.4: `TestAntigravityManagerExecuteAndStream_ToppedUpCreditsRecove
 `TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure`
 (the last one fails the same way on unmodified v8.1.4). skid's code does not
 reach them. Rerun the package before treating one as a regression. The three
-executor tests that failed on v8.1.3 pass since v8.1.4.
+executor tests that failed on v8.1.3 pass since v8.1.4. On the v8.1.7 merge
+the whole `go test ./...` passed in one run, these tests included. Daniel's
+server has no Go toolchain, so the sync task runs the tests in the
+`golang:1.26-bookworm` image.
 
 GitHub Actions are enabled on this repository for two workflows only:
 `upstream-sync` (below) and `setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`), which runs
