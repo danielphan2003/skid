@@ -11,6 +11,9 @@ import (
 
 // DoAntigravityLogin triggers the OAuth flow for the antigravity provider and saves tokens.
 func DoAntigravityLogin(cfg *config.Config, options *LoginOptions) {
+	if doAgyLogin(cfg) { // skid: agy signs in (agy_login.go)
+		return
+	}
 	if options == nil {
 		options = &LoginOptions{}
 	}

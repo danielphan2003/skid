@@ -130,6 +130,10 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 	case "aistudio":
 		models = registry.GetAIStudioModels()
 	case "antigravity":
+		if agyBackend { // skid: the models agy offers this login (service_agy.go)
+			models = s.agyModelsForAuth(ctx, a)
+			break
+		}
 		if !(cfg != nil && cfg.Home.Enabled) {
 			expectedRegEpoch := GlobalModelRegistry().ClientRegistrationEpoch(a.ID)
 			expectedKey := s.antigravityCapabilityKey(a)

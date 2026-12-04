@@ -748,6 +748,10 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 }
 
 func (h *Handler) requestAntigravityToken(c *gin.Context, v8Login bool) {
+	if agyBackend { // skid: agy signs in (agy_login.go)
+		h.RequestAgyLogin(c)
+		return
+	}
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
 

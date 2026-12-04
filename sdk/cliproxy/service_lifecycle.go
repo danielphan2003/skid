@@ -236,7 +236,9 @@ func (s *Service) Run(ctx context.Context) error {
 
 	s.registerModelRefreshCallback()
 	if !homeEnabled {
-		go s.runAntigravityModelRefresh(ctx)
+		if !agyBackend { // skid: agy lists Antigravity models
+			go s.runAntigravityModelRefresh(ctx)
+		}
 		go s.runOpenCodeGoCatalogRefresh(ctx)
 	}
 
@@ -426,6 +428,9 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			}
 		}
 
+		if agyBackend { // skid: stop agy workers and MCP bridge on shutdown
+			s.closeAgy()
+		}
 		s.shutdownAntigravitySnapshotTracking()
 		helps.RetireProxyPoolPublisher(s.proxyPoolPublisher)
 		usage.StopDefault()
@@ -467,7 +472,9 @@ func (s *Service) startModelCatalogUpdaters(ctx context.Context) {
 		proxyURL = cfg.ProxyURL
 	}
 	executor.StartXAIVersionUpdater(ctx, proxyURL)
-	sdkAuth.StartAntigravityVersionUpdaterWithProxyProvider(ctx, s.antigravityVersionProxyURL)
+	if !agyBackend { // skid: no Antigravity version feed
+		sdkAuth.StartAntigravityVersionUpdaterWithProxyProvider(ctx, s.antigravityVersionProxyURL)
+	}
 }
 
 func (s *Service) antigravityVersionProxyURL() string {

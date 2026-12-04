@@ -270,7 +270,8 @@ API differs). On top of that:
   internal Cloud Code quota APIs and Antigravity exposes no quota API to
   external clients (pingdotgg/t3code#43026). The legacy auth-files list leaves
   the login out, the user hub neither lists nor reads it, and the generic
-  `api-call` refuses every `/v1internal:` request to Google's Cloud Code hosts.
+  `api-call` refuses every `/v1internal:` request to Google's Cloud Code hosts
+  (and, since the agy backend, has no Antigravity token to send anyway).
   The v8 credentials list still shows the login, for the dashboard.
 - **Shown as Grok in T3, for now** (`internal/api/handlers/management/api_call_opencode_go.go`).
   T3 reads only `codex`, `claude` and `xai` accounts from a hub.
@@ -308,6 +309,83 @@ executor for one entry name keeps upstream edits to these lines:
 | `sdk/cliproxy/auth/quota_signals.go` | record `X-Opencode-Go-*` signals for Go keys |
 | `internal/api/handlers/management/auth_files.go` | append Go keys to the legacy auth-files list |
 | `internal/api/handlers/management/api_tools.go` | hand Go keys' api-calls to the Go handler |
+
+## Antigravity through agy
+
+skid serves the `antigravity` provider through Google's own agy CLI, run as an
+Agent Client Protocol server (`agy acp --process-per-session`), in place of
+upstream's Cloud Code executor (`internal/agy/`,
+`internal/runtime/executor/agy_executor.go`). agy holds and refreshes its own
+Google login and makes every call to Google itself; skid never sees a token and
+sends no request to Google. The design follows
+[missuo/agy2api](https://github.com/missuo/agy2api) (MIT).
+
+- **Accounts.** Each login is an agy account with its own HOME under
+  `<auth-dir>/../agy/accounts/<name>/home` (`SKID_AGY_HOME` overrides the
+  root; `SKID_AGY_PATH` the binary, else `agy` or `antigravity` on `PATH`).
+  The auth record, `antigravity-agy-<email>.json`, holds only
+  `{"type":"antigravity","agy_account":"<name>","email":...}`. One `agy acp`
+  process runs per account, started on first use and stopped after 30 idle
+  minutes; it gets only `HOME`, `PATH`, `LANG` (plus `SSL_CERT_FILE`,
+  `NIX_SSL_CERT_FILE` and `TMPDIR` when set), so nothing can point it back
+  at skid. Up to four sessions per account (each an agy worker of about 250 MB).
+- **Sign-in.** The dashboard's OAuth login for Antigravity (`/v8/management/oauth/auth-url?provider=antigravity`,
+  `/v0/management/antigravity-auth-url`) runs `agy acp --login` and returns
+  agy's Google link. Its redirect lands on `antigravity.google`; paste that
+  page's URL (or the code) into the dashboard's callback box, and skid hands it
+  to agy. `--antigravity-login` runs the same sign-in on a terminal
+  (`podman exec -it <container> /CLIProxyAPI/CLIProxyAPI --config <config> --antigravity-login`).
+- **Requests.** The executor translates any client format to a Gemini request
+  and back, as `gemini_executor` does. The Gemini request becomes an ACP
+  session: the system instruction goes, unchanged, into
+  `_meta.antigravity.systemPrompt.append` (after it skid adds a short note on
+  which tools exist; it never edits or removes the client's prompt), the
+  history into the prompt, and function declarations into a loopback MCP server
+  (`127.0.0.1`, random port, bearer secret) that agy calls as
+  `mcp_client_<name>`. agy's built-in tools are refused at its permission
+  prompt; the workspace is an empty placeholder.
+- **Sessions.** A request continues a session when its turns start with what
+  the session has already seen (a SHA-256 digest over the turns; tool calls by
+  name, since translators mint their own call IDs), it comes from the same
+  client key, and its system prompt and tools are the same. Otherwise a new
+  session opens with the history replayed as one text block. A client tool call
+  ends the client's round with a Gemini `functionCall`; the next request's
+  `functionResponse` resumes the same agy turn. A call left unanswered for 15
+  minutes is dropped.
+- **Models** are the ones agy's `session/new` lists for the account
+  (`sdk/cliproxy/service_agy.go`), with the embedded catalog's metadata where it
+  knows the ID. A requested effort picks the matching variant
+  (`gemini-4-neon-xhigh`), as upstream's executor did.
+- **Errors.** agy reports quota as a first message starting with a warning
+  sign; skid holds it back and returns a 429 with a 10-minute retry-after, so
+  the conductor cools that model on that login. A missing login is a 503.
+  Usage comes from the result of each `session/prompt`; a round that ends on a
+  tool call reports none until the turn finishes. Token counting is an estimate
+  (four characters a token).
+- **What no longer runs:** upstream's Cloud Code executor, its OAuth flow and
+  token refresh (the refresh hook is a no-op), `fetchAvailableModels` probes, the Antigravity version feed,
+  and `api-call` with an Antigravity login. Logins from before this change
+  (with `access_token`) answer 401 and serve no models; sign in again.
+
+Upstream code touched, each a short `if agyBackend` gate, so the old code
+stays in the tree and daily merges stay clean. `agyBackend` is always on when
+skid runs; in the two packages that own it, a test-only `init`
+(`agy_testmain_test.go`) turns it off, so upstream's own tests keep testing the
+Cloud Code code they were written for, and agy's tests turn it back on:
+
+| File | Edit |
+| --- | --- |
+| `sdk/cliproxy/service_executors.go` | register `AgyExecutor` for `antigravity` |
+| `sdk/cliproxy/service_models.go` | Antigravity models from agy |
+| `sdk/cliproxy/antigravity_models.go` | no `fetchAvailableModels` probe |
+| `sdk/cliproxy/service_lifecycle.go` | no model refresh loop, no version feed, close agy on shutdown |
+| `internal/api/handlers/management/auth_files_provider_oauth.go` | sign-in through agy (both routes) |
+| `internal/api/handlers/management/api_tools.go` | `api-call` lends no Antigravity token |
+| `internal/cmd/antigravity_login.go` | `--antigravity-login` through agy |
+
+`sdk/cliproxy/service_agy_test.go` fails if the switch or a merge brings back
+the Cloud Code executor. The conductor still schedules Antigravity refreshes;
+`AgyExecutor.Refresh` does nothing, since agy refreshes its own login.
 
 ## Updating
 
