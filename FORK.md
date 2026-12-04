@@ -57,7 +57,7 @@ websockets for Codex.
   A scoped request sees only in-scope models in every listing (OpenAI and
   Anthropic `/v1/models`, the Codex catalog, Gemini `/v1beta/models`, and the
   single-model lookups). Every generation path (Chat Completions, Responses and
-  its websocket, compaction, Messages and token counting, Gemini, images,
+  its websocket, compaction, decisions, Messages and token counting, Gemini, images,
   videos, speech) narrows the request to the providers its scope allows. When
   none remain, it refuses the request the way the called API refuses a model
   the caller cannot use, so each client shows its own native error: OpenAI's

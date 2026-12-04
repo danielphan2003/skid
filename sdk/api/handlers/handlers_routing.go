@@ -133,6 +133,9 @@ func (h *BaseAPIHandler) ApplyDecisionsModelCapabilities(c *gin.Context, catalog
 	if c.Request.Method != http.MethodGet || c.Request.URL.Path != "/v1/models" || c.Query("client_version") != "pi" {
 		return
 	}
+	if !decisionsRouteAllowedForRequest(c) {
+		return
+	}
 	models, _ := catalog["models"].([]map[string]any)
 	for _, model := range models {
 		slug, _ := model["slug"].(string)
@@ -141,7 +144,7 @@ func (h *BaseAPIHandler) ApplyDecisionsModelCapabilities(c *gin.Context, catalog
 		}
 		supported := homeRoutes[slug]
 		if homeRoutes == nil && h != nil {
-			supported = len(h.AuthManager.DecisionsProvidersForModel(slug)) != 0
+			supported = h.decisionsSupportedForRequest(c, slug)
 		}
 		if supported {
 			model["supports_decisions"] = true
