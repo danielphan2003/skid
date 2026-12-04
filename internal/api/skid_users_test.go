@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	proxyconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
@@ -245,5 +246,21 @@ func TestSkidUserKeysOnlyReachScopedRoutes(t *testing.T) {
 		if !seen[want] {
 			t.Errorf("route %s is gone; review the user key allow-list", want)
 		}
+	}
+}
+
+func TestSkidUserKeysDoNotAdvertiseUnsupportedDecisions(t *testing.T) {
+	store := useSkidStore(t)
+	server, calls := newModelScopeServer(t)
+	registerDecisionsPartnerForScopeTest(t, server, calls)
+	_, _, secret := skidUserKey(t, store, "pi@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{})
+
+	rr := serveScoped(server, http.MethodGet, "/v1/models?client_version=pi", secret, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("user pi catalog: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	entry := ojson.GetBytes(rr.Body.Bytes(), `models.#(slug=="gpt-6-luna")`)
+	if !entry.Exists() || entry.Get("supports_decisions").Exists() {
+		t.Fatalf("user pi catalog gpt-6-luna = %s, want present without supports_decisions", entry.Raw)
 	}
 }

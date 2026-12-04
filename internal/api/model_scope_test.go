@@ -490,3 +490,75 @@ func assertScopeRefusal(t *testing.T, api string, openCodeGo bool, model string,
 		}
 	}
 }
+
+func registerDecisionsPartnerForScopeTest(t *testing.T, server *Server, calls *scopeCalls) {
+	t.Helper()
+	const provider = "decisions-partner"
+	server.handlers.AuthManager.RegisterExecutor(&scopeRecordingExecutor{provider: provider, calls: calls})
+	a := &auth.Auth{ID: "model-scope-" + provider, Provider: provider, Status: auth.StatusActive}
+	if _, err := server.handlers.AuthManager.Register(context.Background(), a); err != nil {
+		t.Fatalf("register %s auth: %v", provider, err)
+	}
+	registry.GetGlobalRegistry().RegisterClient(a.ID, provider, []*registry.ModelInfo{
+		{ID: "gpt-6-luna", Object: "model", OwnedBy: "partner", Type: "openai", SupportsDecisions: true},
+	})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(a.ID) })
+}
+
+func TestModelScopeDecisionsCapabilityAndExecution(t *testing.T) {
+	server, calls := newModelScopeServer(t)
+	registerDecisionsPartnerForScopeTest(t, server, calls)
+
+	decisionsBody := `{"model":"gpt-6-luna","input":"ok?","questions":[{"type":"predicate","name":"ok"}]}`
+
+	// Unscoped key sees supports_decisions and reaches the Decisions provider.
+	rr := serveScoped(server, http.MethodGet, "/v1/models?client_version=pi", scopeUnscopedKey, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("unscoped pi catalog: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	entry := ojson.GetBytes(rr.Body.Bytes(), `models.#(slug=="gpt-6-luna")`)
+	if !entry.Exists() || entry.Get("supports_decisions").Type != ojson.True {
+		t.Fatalf("unscoped pi catalog gpt-6-luna = %s, want supports_decisions=true", entry.Raw)
+	}
+	calls.take()
+	rr = serveScoped(server, http.MethodPost, "/v1/decisions", scopeUnscopedKey, decisionsBody, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("unscoped decisions: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if got := calls.take(); len(got) != 1 || got[0] != "decisions-partner" {
+		t.Fatalf("unscoped decisions providers = %v, want [decisions-partner]", got)
+	}
+
+	// Codex-scoped key sees gpt-6-luna via codex (non-Decisions) without
+	// supports_decisions, and POST /v1/decisions is refused without reaching
+	// decisions-partner.
+	rr = serveScoped(server, http.MethodGet, "/v1/models?client_version=pi", scopeCodexKey, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("codex pi catalog: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	entry = ojson.GetBytes(rr.Body.Bytes(), `models.#(slug=="gpt-6-luna")`)
+	if !entry.Exists() || entry.Get("supports_decisions").Exists() {
+		t.Fatalf("codex pi catalog gpt-6-luna = %s, want present without supports_decisions", entry.Raw)
+	}
+	calls.take()
+	rr = serveScoped(server, http.MethodPost, "/v1/decisions", scopeCodexKey, decisionsBody, nil)
+	assertScopeRefusal(t, "openai", false, "gpt-6-luna", rr)
+	if got := calls.take(); len(got) != 0 {
+		t.Fatalf("refused codex decisions reached providers %v", got)
+	}
+
+	// Claude-scoped key omits gpt-6-luna and refuses POST /v1/decisions.
+	rr = serveScoped(server, http.MethodGet, "/v1/models?client_version=pi", scopeClaudeKey, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("claude pi catalog: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if entry = ojson.GetBytes(rr.Body.Bytes(), `models.#(slug=="gpt-6-luna")`); entry.Exists() {
+		t.Fatalf("claude pi catalog leaked gpt-6-luna: %s", entry.Raw)
+	}
+	calls.take()
+	rr = serveScoped(server, http.MethodPost, "/v1/decisions", scopeClaudeKey, decisionsBody, nil)
+	assertScopeRefusal(t, "openai", false, "gpt-6-luna", rr)
+	if got := calls.take(); len(got) != 0 {
+		t.Fatalf("refused claude decisions reached providers %v", got)
+	}
+}

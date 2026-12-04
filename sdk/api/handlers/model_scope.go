@@ -209,6 +209,47 @@ func (h *BaseAPIHandler) ModelAllowedForRequest(c *gin.Context, model string) bo
 	return scope == nil || scopeAllowsModel(scope, strings.TrimPrefix(model, "models/"), "")
 }
 
+// decisionsRouteAllowedForRequest reports whether the caller may reach POST /v1/decisions.
+func decisionsRouteAllowedForRequest(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return true
+	}
+	store := skidusers.Default()
+	if store == nil {
+		return true
+	}
+	_, ok, refused := store.Lookup(coreusage.APIKeyFromContext(c.Request.Context()))
+	if refused {
+		return false
+	}
+	return !ok || skidusers.UserRouteAllowed(http.MethodPost, "/v1/decisions")
+}
+
+// decisionsSupportedForRequest reports whether any Decisions-capable provider
+// for slug is allowed by the request's scope.
+func (h *BaseAPIHandler) decisionsSupportedForRequest(c *gin.Context, slug string) bool {
+	if h == nil || h.AuthManager == nil {
+		return false
+	}
+	providers := h.AuthManager.DecisionsProvidersForModel(slug)
+	if len(providers) == 0 {
+		return false
+	}
+	if c == nil || c.Request == nil {
+		return true
+	}
+	scope := h.ginModelScope(c)
+	if scope == nil {
+		return true
+	}
+	for _, provider := range providers {
+		if scopeAllowsProvider(scope, slug, provider) {
+			return true
+		}
+	}
+	return false
+}
+
 // filterModelListForRequest drops out-of-scope entries from a model catalog
 // body in any of the served formats: "data" (OpenAI, Anthropic) or "models"
 // (Gemini, Codex), keyed by "id", "slug" or "name".
