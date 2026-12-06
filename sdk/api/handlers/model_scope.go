@@ -29,9 +29,14 @@ import (
 // requestModelScope returns the model scope of the request behind ctx, picked
 // by its client key and headers, or nil when the request is unscoped.
 func (h *BaseAPIHandler) requestModelScope(ctx context.Context) *internalconfig.APIKeyModelScope {
+	if h == nil {
+		return nil
+	}
 	var header http.Header
-	if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil && ginCtx.Request != nil {
-		header = ginCtx.Request.Header
+	if ctx != nil {
+		if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil && ginCtx.Request != nil {
+			header = ginCtx.Request.Header
+		}
 	}
 	return h.modelScopeFor(coreusage.APIKeyFromContext(ctx), header)
 }
