@@ -2392,6 +2392,7 @@ func isAliasAffinityOnlyMatch(adopted bool, matchedSessionID, canonicalID string
 }
 
 func sessionAffinityCacheKey(provider, sessionID, model, callerScope string) string {
+	provider = canonicalSchedulingProvider(provider)
 	key := provider + "::" + sessionID + "::" + model
 	if callerScope != "" {
 		return callerScope + "\x00" + key
@@ -3040,7 +3041,7 @@ func isAntigravityAuthID(auths []*Auth, authID string) bool {
 }
 
 func canonicalLCPProvider(provider string) string {
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	provider = canonicalSchedulingProvider(provider)
 	switch provider {
 	case "google", "gemini":
 		return "gemini"
@@ -3277,6 +3278,40 @@ func (s *SessionAffinitySelector) InvalidateAuthCount(authID string) SessionAffi
 	return res
 }
 
+// InvalidateDisabledAuth removes rebind-eligible session bindings for an
+// automatically disabled credential while preserving bindings protected by
+// global or per-model rebind-on: never policy.
+func (s *SessionAffinitySelector) InvalidateDisabledAuth(authID string) {
+	if s == nil || authID == "" || s.rebindOnNever {
+		return
+	}
+	protectedModels := s.rebindOnNeverModels.Load()
+	if protectedModels == nil || len(*protectedModels) == 0 {
+		_ = s.InvalidateAuthCount(authID)
+		return
+	}
+	isProtected := func(model string) bool {
+		key := canonicalModelLookupKey(model)
+		if key == "" {
+			return false
+		}
+		_, ok := (*protectedModels)[key]
+		return ok
+	}
+	if s.cache != nil {
+		_ = s.cache.InvalidateAuthUnprotectedCount(authID, isProtected)
+	}
+	if s.matcher != nil {
+		_ = s.matcher.InvalidateAuthWhere(authID, func(ns string) bool {
+			_, model, _, ok := parseLCPNamespace(ns)
+			if !ok {
+				return true
+			}
+			return !isProtected(model)
+		})
+	}
+}
+
 // InvalidateSession removes all session-affinity bindings belonging to sessionID
 // across both the cache and LCP layers without disturbing unrelated sessions or
 // subagent bindings.
@@ -3344,7 +3379,7 @@ func (s *SessionAffinitySelector) LookupAffinity(provider, model, sessionID stri
 	if s == nil || s.cache == nil {
 		return "", "unsupported"
 	}
-	provider = strings.TrimSpace(provider)
+	provider = canonicalSchedulingProvider(provider)
 	model = strings.TrimSpace(model)
 	sessionID = strings.TrimSpace(sessionID)
 	if provider == "" || model == "" || sessionID == "" {
