@@ -173,6 +173,47 @@ func (s *Service) Run(ctx context.Context) error {
 		})
 	}
 
+	// Register the models of the auths loaded above before the listener opens.
+	// The watcher's initial reload is what publishes OAuth-backed models (Antigravity
+	// capability hints included), so starting the server first turns requests that
+	// arrive during startup into non-retryable 400 model_not_found errors
+	// (upstream issue #6702). The listener may only open once these are routable.
+	if !homeEnabled {
+		var watcherWrapper *WatcherWrapper
+		reloadCallback := func(newCfg *config.Config) { s.applyWatcherConfigUpdate(newCfg) }
+
+		authDir := ""
+		if startupCfg := s.currentConfig(); startupCfg != nil {
+			authDir = startupCfg.AuthDir
+		}
+		watcherWrapper, errCreate := s.watcherFactory(s.configPath, authDir, reloadCallback)
+		if errCreate != nil {
+			return fmt.Errorf("cliproxy: failed to create watcher: %w", errCreate)
+		}
+		s.setWatcher(watcherWrapper)
+		s.ensureAuthUpdateQueue(ctx)
+		if s.authUpdates != nil {
+			watcherWrapper.SetAuthUpdateQueue(s.authUpdates)
+		}
+		watcherWrapper.SetConfig(s.currentConfig())
+		s.registerPluginAuthParser()
+
+		watcherCtx, watcherCancel := context.WithCancel(context.Background())
+		s.cfgMu.Lock()
+		s.watcherCancel = watcherCancel
+		s.cfgMu.Unlock()
+		if errStart := watcherWrapper.Start(watcherCtx); errStart != nil {
+			return fmt.Errorf("cliproxy: failed to start watcher: %w", errStart)
+		}
+		if errCtx := ctx.Err(); errCtx != nil {
+			return errCtx
+		}
+		log.Info("file watcher started for config and auth directory changes")
+		s.configRuntimeMu.Lock()
+		s.syncPluginModelRuntime(ctx)
+		s.configRuntimeMu.Unlock()
+	}
+
 	if s.hooks.OnBeforeStart != nil {
 		s.hooks.OnBeforeStart(s.currentConfig())
 	}
@@ -199,39 +240,6 @@ func (s *Service) Run(ctx context.Context) error {
 
 	if s.hooks.OnAfterStart != nil {
 		s.hooks.OnAfterStart(s)
-	}
-
-	if !homeEnabled {
-		var watcherWrapper *WatcherWrapper
-		reloadCallback := func(newCfg *config.Config) { s.applyWatcherConfigUpdate(newCfg) }
-
-		authDir := ""
-		if currentCfg := s.currentConfig(); currentCfg != nil {
-			authDir = currentCfg.AuthDir
-		}
-		watcherWrapper, errCreate := s.watcherFactory(s.configPath, authDir, reloadCallback)
-		if errCreate != nil {
-			return fmt.Errorf("cliproxy: failed to create watcher: %w", errCreate)
-		}
-		s.setWatcher(watcherWrapper)
-		s.ensureAuthUpdateQueue(ctx)
-		if s.authUpdates != nil {
-			watcherWrapper.SetAuthUpdateQueue(s.authUpdates)
-		}
-		watcherWrapper.SetConfig(s.currentConfig())
-		s.registerPluginAuthParser()
-
-		watcherCtx, watcherCancel := context.WithCancel(context.Background())
-		s.cfgMu.Lock()
-		s.watcherCancel = watcherCancel
-		s.cfgMu.Unlock()
-		if errStart := watcherWrapper.Start(watcherCtx); errStart != nil {
-			return fmt.Errorf("cliproxy: failed to start watcher: %w", errStart)
-		}
-		log.Info("file watcher started for config and auth directory changes")
-		s.configRuntimeMu.Lock()
-		s.syncPluginModelRuntime(ctx)
-		s.configRuntimeMu.Unlock()
 	}
 
 	s.registerModelRefreshCallback()
