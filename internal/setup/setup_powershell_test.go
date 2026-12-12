@@ -183,6 +183,7 @@ func newMachine(t *testing.T, tools ...string) *machine {
 	}
 	engine.POST("/v1/messages", refuse)
 	engine.POST("/v1/messages/count_tokens", refuse)
+	engine.GET("/v1/responses", refuse)
 	engine.POST("/v1/responses", refuse)
 	engine.POST("/v1/chat/completions", refuse)
 	engine.GET("/v1/models", func(c *gin.Context) {
@@ -572,7 +573,7 @@ func (m *machine) checkConfigs(t *testing.T, seeded bool) (helper string, codex 
 			}
 		}
 	}
-	skid := map[string]any{"name": "skid", "base_url": url + "/v1", "wire_api": "responses", "auth": auth}
+	skid := map[string]any{"name": "skid", "base_url": url + "/v1", "wire_api": "responses", "supports_websockets": true, "auth": auth}
 	wantCodex := map[string]any{"model_provider": "skid", "model_providers": map[string]any{"skid": skid}}
 	if seeded {
 		wantCodex = decodeTOML(t, seedCodex)

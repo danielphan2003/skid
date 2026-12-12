@@ -77,7 +77,7 @@ func TestRealCLIsUseWhatSetupWrote(t *testing.T) {
 		if !m.saw(http.MethodPost, "/v1/messages") {
 			t.Error("Claude Code never sent a request to skid with the key (apiKeyHelper)")
 		}
-		if !m.saw(http.MethodPost, "/v1/responses") {
+		if !m.saw(http.MethodGet, "/v1/responses") && !m.saw(http.MethodPost, "/v1/responses") {
 			t.Error("Codex never sent a request to skid with the key (auth command)")
 		}
 		if !m.saw(http.MethodGet, "/v1/models") || !strings.Contains(models, "skid/"+psModel) {
