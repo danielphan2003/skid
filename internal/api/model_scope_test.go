@@ -106,7 +106,7 @@ func newModelScopeServerWithRules(t *testing.T, rules []proxyconfig.APIKeyModelS
 		APIKeys:           []string{scopeUnscopedKey, scopeClaudeKey, scopeCodexKey, scopeOpenCodeKey, scopeAntigravityKey, scopeAnyAGKey, scopeOtherKey},
 		APIKeyModelScopes: rules,
 	}}
-	server := newTestServerWithConfig(t, cfg)
+	server := newTestServerWithConfig(t, cfg, WithRequestLoggerFactory(nil))
 	calls := &scopeCalls{}
 	catalog := map[string][]*registry.ModelInfo{
 		"claude": {
