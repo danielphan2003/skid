@@ -28,6 +28,7 @@ func seedT3(skidURL string) string {
   "favorites": [{"provider": "codex", "model": "gpt-6"}],
   "usageLimitSources": {
     "skid": {"kind": "cliproxy", "label": "skid", "url": "` + skidURL + `/management.html", "managementKey": "` + t3Redacted + `", "enabled": true},
+    "skid-quota": {"kind": "http", "label": "skid token limits", "url": "` + skidURL + `/quota", "managementKey": "` + t3Redacted + `", "enabled": true},
     "other": {"kind": "cliproxy", "url": "https://other.example.com", "managementKey": "` + t3Redacted + `", "enabled": true}
   },
   "providerInstances": {"opencode": {"driver": "opencode", "enabled": true}}
@@ -50,6 +51,7 @@ func (m *machine) seedT3(t *testing.T) {
 	write(t, m.t3Settings(), seedT3(m.server.URL))
 	// The management key T3 holds in its secret store.
 	write(t, m.t3Secret("usage-limit-source-"+b64url("skid")), "old-management-key")
+	write(t, m.t3Secret("usage-limit-source-"+b64url("skid-quota")), "old-management-key")
 }
 
 // moveT3Secrets does what T3 does when it loads settings.json: inline secrets
@@ -100,6 +102,7 @@ func (m *machine) checkT3(t *testing.T, r setupRunner, hubTakesKey bool) {
 	want := decodeJSON(t, seedT3(m.server.URL))
 	if hubTakesKey {
 		want["usageLimitSources"].(map[string]any)["skid"].(map[string]any)["managementKey"] = psKey
+		want["usageLimitSources"].(map[string]any)["skid-quota"].(map[string]any)["managementKey"] = psKey
 	}
 	want["providerInstances"].(map[string]any)["antigravity"] = map[string]any{
 		"driver": "antigravity", "displayName": "Antigravity", "enabled": true,
@@ -213,7 +216,8 @@ func TestSetupAddsASkidUsageSourceToT3(t *testing.T) {
 		}
 		got := decodeJSON(t, read(t, m.t3Settings()))
 		sameValue(t, "T3 usage sources", got["usageLimitSources"], map[string]any{
-			"skid": map[string]any{"kind": "cliproxy", "label": "skid", "url": m.server.URL, "managementKey": psKey, "enabled": true}})
+			"skid":       map[string]any{"kind": "cliproxy", "label": "skid", "url": m.server.URL, "managementKey": psKey, "enabled": true},
+			"skid-quota": map[string]any{"kind": "http", "label": "skid token limits", "url": m.server.URL + "/quota", "managementKey": psKey, "enabled": true}})
 	})
 }
 

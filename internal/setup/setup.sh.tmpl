@@ -260,6 +260,22 @@ if reported == "204":
             i += "-2"
         sources[i] = {"kind": "cliproxy", "label": "skid", "url": url, "managementKey": key, "enabled": True}
         changed = True
+    quota_url = url + "/quota"
+    quota_id = next((i for i, v in sources.items() if isinstance(v, dict) and v.get("kind") == "http" and origin(str(v.get("url", ""))) in ours and urlsplit(str(v.get("url", ""))).path.rstrip("/") == "/quota"), None)
+    if quota_id is None:
+        i = "skid-quota"
+        while i in sources:
+            i += "-2"
+        sources[i] = {"kind": "http", "label": "skid token limits", "url": quota_url, "managementKey": key, "enabled": True}
+        changed = True
+    else:
+        quota = sources[quota_id]
+        if quota.get("url") != quota_url:
+            quota["url"] = quota_url
+            changed = True
+        if not current(quota.get("managementKey"), "usage-limit-source-" + b64(quota_id)):
+            quota["managementKey"] = key
+            changed = True
     notes.append("usage limits read skid with this key")
 else:
     notes.append("usage limits unchanged: skid does not take this key for usage yet (ask skid's admin), rerun this after")

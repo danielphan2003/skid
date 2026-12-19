@@ -109,7 +109,7 @@ func (accessProvider) Identifier() string { return AccessProviderType }
 // a user key could not fetch.
 var userRoutes = map[string][]string{
 	http.MethodGet: {
-		"/v1/models", "/v1/models/*", "/v1/responses", "/backend-api/codex/responses",
+		"/quota", "/v1/models", "/v1/models/*", "/v1/responses", "/backend-api/codex/responses",
 		"/v1beta/models", "/v1beta/models/*",
 	},
 	http.MethodPost: {
