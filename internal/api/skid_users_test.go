@@ -59,9 +59,30 @@ func TestSkidUsersNeverLeaveTheProxyOpen(t *testing.T) {
 func TestSkidUserQuotaIsAvailableAsT3HTTPSource(t *testing.T) {
 	store := useSkidStore(t)
 	server := newTestServerWithConfig(t, &proxyconfig.Config{})
-	_, _, secret := skidUserKey(t, store, "quota@example.com",
-		skidusers.UserPatch{Limits: &skidusers.Limits{Daily: 1000, Weekly: 2000, Monthly: 3000}},
-		skidusers.KeyPatch{Limits: &skidusers.Limits{Daily: 500}})
+	now := time.Now()
+	user, key, secret := skidUserKey(t, store, "quota@example.com",
+		skidusers.UserPatch{Limits: &skidusers.Limits{Daily: 1000, Weekly: 1000, Monthly: 1000}},
+		skidusers.KeyPatch{Limits: &skidusers.Limits{Daily: 100, Weekly: 500}})
+	_, otherKey, err := store.CreateKey(user.ID, skidusers.KeyPatch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherUser, _, _ := skidUserKey(t, store, "unrelated@example.com",
+		skidusers.UserPatch{Limits: &skidusers.Limits{Daily: 1}},
+		skidusers.KeyPatch{Limits: &skidusers.Limits{Daily: 1}})
+	_, unrelatedKey, err := store.CreateKey(otherUser.ID, skidusers.KeyPatch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(apiKey string, tokens int64) {
+		store.HandleUsage(context.Background(), coreusage.Record{
+			APIKey: apiKey, Provider: "codex", Model: "gpt-6-luna", RequestedAt: now,
+			Detail: coreusage.Detail{InputTokens: tokens, TotalTokens: tokens},
+		})
+	}
+	record(secret, 60)
+	record(otherKey, 150)
+	record(unrelatedKey, 1)
 
 	if rr := serveScoped(server, http.MethodGet, "/quota", "invalid", "", nil); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("invalid key status = %d, want 401", rr.Code)
@@ -70,11 +91,31 @@ func TestSkidUserQuotaIsAvailableAsT3HTTPSource(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("quota status = %d: %s", rr.Code, rr.Body.String())
 	}
-	body := rr.Body.String()
-	for _, want := range []string{`"version":1`, `"label":"skid token limits"`, `"kind":"daily"`, `"kind":"weekly"`, `"kind":"monthly"`, `"usedPercent":0`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("quota response missing %s: %s", want, body)
+	quota := ojson.GetBytes(rr.Body.Bytes(), "accounts.0.windows")
+	if ojson.GetBytes(rr.Body.Bytes(), "version").Int() != 1 || ojson.GetBytes(rr.Body.Bytes(), "accounts.#").Int() != 1 ||
+		ojson.GetBytes(rr.Body.Bytes(), "accounts.0.label").String() != "skid token limits" {
+		t.Fatalf("unexpected quota envelope: %s", rr.Body.String())
+	}
+	for _, window := range []struct {
+		id      string
+		percent int64
+	}{{"daily", 60}, {"weekly", 21}, {"monthly", 21}} {
+		entry := ojson.GetBytes(rr.Body.Bytes(), `accounts.0.windows.#(id=="`+window.id+`")`)
+		if !entry.Exists() || entry.Get("usedPercent").Int() != window.percent {
+			t.Errorf("%s window = %s, want %d%% of the effective key/user limit", window.id, quota.Raw, window.percent)
 		}
+	}
+	disabled := true
+	if _, err := store.UpdateKey(user.ID, key.ID, skidusers.KeyPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	if rr := serveScoped(server, http.MethodGet, "/quota", secret, "", nil); rr.Code != http.StatusUnauthorized {
+		t.Errorf("disabled key status = %d, want 401", rr.Code)
+	}
+	_, _, unlimitedKey := skidUserKey(t, store, "unlimited@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{})
+	if rr := serveScoped(server, http.MethodGet, "/quota", unlimitedKey, "", nil); rr.Code != http.StatusOK ||
+		ojson.GetBytes(rr.Body.Bytes(), "accounts.#").Int() != 0 {
+		t.Errorf("unlimited key quota = %d %s, want an empty successful source", rr.Code, rr.Body.String())
 	}
 }
 

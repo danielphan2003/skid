@@ -19,6 +19,8 @@ jobs:
           cache: true
       - name: Refresh models catalog
         run: bash .github/scripts/refresh-model-catalogs.sh
+      - name: Test user quota and setup
+        run: go test -count=1 ./internal/skidusers/... ./internal/api/... ./internal/setup/...
       - name: Build
         run: |
           go build -o test-output ./cmd/server

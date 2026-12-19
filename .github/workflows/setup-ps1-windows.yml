@@ -51,7 +51,7 @@ jobs:
           powershell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
           pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
       - name: Run setup.ps1 under Windows PowerShell 5.1 and PowerShell 7
-        run: go test -count=1 -v -run 'PowerShellSetup|TestVendored|TestScripts' ./internal/setup/
+        run: go test -count=1 -v -run 'PowerShellSetup|TestVendored|TestScripts|TestSetup' ./internal/setup/
 
   # The real CLIs, pinned to the versions this was written against, read the
   # config the script wrote and send the key it points them at to a mock skid.
