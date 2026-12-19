@@ -357,11 +357,11 @@ server has no Go toolchain, so the sync task runs the tests in the
 `golang:1.26-bookworm` image.
 
 GitHub Actions are enabled on this repository for two workflows only:
-`upstream-sync` (below) and `setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`), which runs
-the served `/setup.ps1` on a Windows runner under Windows PowerShell 5.1 and
+`upstream-sync` (below) and `setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`). The
+second workflow runs the served `/setup.ps1` on Windows PowerShell 5.1 and
 PowerShell 7 against stub CLIs, a mock skid and fake keys
-(`internal/setup/setup_powershell_test.go`; the same test runs locally with
-`pwsh`). Upstream's six workflows are disabled one by one (`gh workflow
+(`internal/setup/setup_powershell_test.go`), the setup scripts against real
+CLIs, and user quota, API and setup tests on Linux. Upstream's six workflows are disabled one by one (`gh workflow
 disable <name>`). They publish Docker Hub images and releases on tag pushes,
 and two rewrite pull requests (retarget to `dev`, close on `AGENTS.md`
 changes), so never push upstream tags here and never enable one of them. After

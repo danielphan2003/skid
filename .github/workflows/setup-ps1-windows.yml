@@ -7,7 +7,9 @@ name: setup-ps1-windows
 on:
   pull_request:
     paths:
+      - internal/api/**
       - internal/setup/**
+      - internal/skidusers/**
       - .gitattributes
       - go.mod
       - go.sum
@@ -16,7 +18,9 @@ on:
     branches:
       - main
     paths:
+      - internal/api/**
       - internal/setup/**
+      - internal/skidusers/**
       - .gitattributes
       - go.mod
       - go.sum
@@ -84,3 +88,17 @@ jobs:
           opencode --version
       - name: Run setup.ps1, then the real CLIs
         run: go test -count=1 -v -run 'RealCLIs' ./internal/setup/
+
+  user-quota:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test user quota and setup
+        run: go test -count=1 ./internal/skidusers/... ./internal/api/... ./internal/setup/...
