@@ -56,6 +56,28 @@ func TestSkidUsersNeverLeaveTheProxyOpen(t *testing.T) {
 	}
 }
 
+func TestSkidUserQuotaIsAvailableAsT3HTTPSource(t *testing.T) {
+	store := useSkidStore(t)
+	server := newTestServerWithConfig(t, &proxyconfig.Config{})
+	_, _, secret := skidUserKey(t, store, "quota@example.com",
+		skidusers.UserPatch{Limits: &skidusers.Limits{Daily: 1000, Weekly: 2000, Monthly: 3000}},
+		skidusers.KeyPatch{Limits: &skidusers.Limits{Daily: 500}})
+
+	if rr := serveScoped(server, http.MethodGet, "/quota", "invalid", "", nil); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid key status = %d, want 401", rr.Code)
+	}
+	rr := serveScoped(server, http.MethodGet, "/quota", secret, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("quota status = %d: %s", rr.Code, rr.Body.String())
+	}
+	body := rr.Body.String()
+	for _, want := range []string{`"version":1`, `"label":"skid token limits"`, `"kind":"daily"`, `"kind":"weekly"`, `"kind":"monthly"`, `"usedPercent":0`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("quota response missing %s: %s", want, body)
+		}
+	}
+}
+
 func TestSkidUserKeysStayInTheirScopes(t *testing.T) {
 	store := useSkidStore(t)
 	server, calls := newModelScopeServerWithRules(t, []proxyconfig.APIKeyModelScope{

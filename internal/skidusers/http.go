@@ -202,9 +202,10 @@ var (
 )
 
 // RegisterRoutes adds the user routes under /v1/skid. They take a session
-// from a magic link, never a client key, except the machine report, which
-// takes the key it labels.
+// from a magic link, never a client key, except the machine report and
+// quota endpoint, which take the key they identify.
 func RegisterRoutes(engine *gin.Engine) {
+	engine.GET("/quota", userQuota)
 	g := engine.Group("/v1/skid", func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 		c.Next()
@@ -221,6 +222,44 @@ func RegisterRoutes(engine *gin.Engine) {
 	authed.PATCH("/keys/:id", updateMyKey)
 	authed.DELETE("/keys/:id", deleteMyKey)
 	authed.GET("/usage", myUsage)
+}
+
+// userQuota is T3's HTTP usage source. It accepts the same client key as the
+// proxy and returns only that key's and its owner's token windows.
+func userQuota(c *gin.Context) {
+	s := storeOr503(c)
+	if s == nil {
+		return
+	}
+	grant, ok, _ := s.Lookup(bearer(c.GetHeader("Authorization")))
+	if !ok {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid API key"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	keyWindows := s.KeyWindows(grant.KeyID, grant.KeyLimits)
+	userWindows := s.UserWindows(grant.UserID, grant.UserLimits)
+	windows := make([]gin.H, 0, len(keyWindows))
+	for i, keyWindow := range keyWindows {
+		best := keyWindow
+		if i < len(userWindows) && userWindows[i].Limit > 0 && (best.Limit == 0 || float64(userWindows[i].Used)/float64(userWindows[i].Limit) > float64(best.Used)/float64(best.Limit)) {
+			best = userWindows[i]
+		}
+		if best.Limit <= 0 {
+			continue
+		}
+		kind := string(best.Window)
+		windows = append(windows, gin.H{
+			"id": kind, "kind": kind, "label": strings.ToUpper(kind[:1]) + kind[1:],
+			"usedPercent": min(100, max(0, 100*float64(best.Used)/float64(best.Limit))),
+			"resetsAt":    best.ResetAt.UTC().Format(time.RFC3339),
+		})
+	}
+	if len(windows) == 0 {
+		c.JSON(http.StatusOK, gin.H{"version": 1, "accounts": []any{}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"version": 1, "accounts": []gin.H{{"id": grant.KeyID, "label": "skid token limits", "windows": windows}}})
 }
 
 func requestSignIn(c *gin.Context) {

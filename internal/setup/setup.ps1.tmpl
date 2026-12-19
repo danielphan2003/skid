@@ -275,6 +275,26 @@ if ($t3Installed) {
       while ($sources.PSObject.Properties[$id]) { $id += '-2' }
       Set-Property $sources $id ([pscustomobject][ordered]@{ kind = 'cliproxy'; label = 'skid'; url = $url; managementKey = $key; enabled = $true })
     }
+    $quotaUrl = "$url/quota"
+    $quotaSource = @($sources.PSObject.Properties | Where-Object {
+      if ($_.Value -isnot [pscustomobject] -or $_.Value.kind -ne 'http' -or -not $_.Value.url) { return $false }
+      try {
+        $existingQuotaUrl = [Uri]([string]$_.Value.url)
+        (Origin ([string]$_.Value.url)) -in $ours -and $existingQuotaUrl.AbsolutePath.TrimEnd('/') -eq '/quota'
+      } catch { $false }
+    } | Select-Object -First 1)
+    if (-not $quotaSource) {
+      $id = 'skid-quota'
+      while ($sources.PSObject.Properties[$id]) { $id += '-2' }
+      Set-Property $sources $id ([pscustomobject][ordered]@{ kind = 'http'; label = 'skid token limits'; url = $quotaUrl; managementKey = $key; enabled = $true })
+    } else {
+      $p = $quotaSource[0]
+      if ($p.Value.url -ne $quotaUrl) { Set-Property $p.Value 'url' $quotaUrl }
+      $current = if ($p.Value.PSObject.Properties['managementKey']) { $p.Value.managementKey } else { $null }
+      if (-not (Current $current "usage-limit-source-$(B64Url $p.Name)")) {
+        Set-Property $p.Value 'managementKey' $key
+      }
+    }
     $notes += 'usage limits read skid with this key'
   } else {
     $notes += "usage limits unchanged: skid does not take this key for usage yet (ask skid's admin), rerun this after"

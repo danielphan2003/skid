@@ -119,7 +119,8 @@ websockets for Codex.
     backs that file up (`settings.json.bak-skid-<UTC time>`), points every
     `cliproxy` usage source on a skid URL at the client key instead of the
     management key (once skid takes that key for the hub; a source is added
-    when there is none), and runs T3's Antigravity provider on skid
+    when there is none), adds an HTTP quota source for the user's daily,
+    weekly and monthly token windows, and runs T3's Antigravity provider on skid
     (`authMethod: gemini-api-key`, the key, `GOOGLE_GEMINI_BASE_URL`). T3 moves
     a key written into `settings.json` into its own secret store; a rerun
     compares the key with that store and changes nothing.
