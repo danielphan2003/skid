@@ -366,6 +366,21 @@ func (s *Store) Lookup(key string) (grant Grant, ok, refused bool) {
 	if s == nil || key == "" {
 		return Grant{}, false, false
 	}
+	if strings.HasPrefix(key, OIDCPrincipalPrefix) {
+		userID := strings.TrimPrefix(key, OIDCPrincipalPrefix)
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		ui := s.userIndexLocked(userID)
+		if ui < 0 {
+			return Grant{}, false, true
+		}
+		u := &s.data.Users[ui]
+		if u.Disabled {
+			return Grant{}, false, true
+		}
+		return Grant{Key: key, UserID: u.ID, KeyID: "oidc", UserScope: u.Scope.ModelScope(),
+			UserLimits: u.Limits}, true, false
+	}
 	h := Hash(key)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -765,6 +780,23 @@ func (s *Store) Redeem(token string) (string, User, error) {
 	}
 	plain := SessionPrefix + randomHex(32)
 	s.data.Sessions = append(s.data.Sessions, session{Hash: Hash(plain), UserID: t.userID, Expires: s.now().Add(sessionTTL)})
+	if err := s.saveLocked(); err != nil {
+		return "", User{}, err
+	}
+	return plain, copyUser(s.data.Users[ui]), nil
+}
+
+// NewSessionForUser mints a dashboard session directly for an already-verified
+// user (used by OIDC sign-in).
+func (s *Store) NewSessionForUser(userID string) (string, User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ui := s.userIndexLocked(userID)
+	if ui < 0 || s.data.Users[ui].Disabled {
+		return "", User{}, ErrNotFound
+	}
+	plain := SessionPrefix + randomHex(32)
+	s.data.Sessions = append(s.data.Sessions, session{Hash: Hash(plain), UserID: userID, Expires: s.now().Add(sessionTTL)})
 	if err := s.saveLocked(); err != nil {
 		return "", User{}, err
 	}

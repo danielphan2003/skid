@@ -210,6 +210,10 @@ func RegisterRoutes(engine *gin.Engine) {
 	})
 	g.POST("/auth/email", requestSignIn)
 	g.POST("/auth/verify", verifySignIn)
+	g.GET("/auth/oidc/config", oidcConfigHandler)
+	g.GET("/auth/oidc/start", oidcStartHandler)
+	g.GET("/auth/oidc/callback", oidcCallbackHandler)
+	g.POST("/auth/oidc/exchange", oidcExchangeHandler)
 	g.PUT("/key/machine", reportMachine)
 
 	authed := g.Group("", sessionAuth)

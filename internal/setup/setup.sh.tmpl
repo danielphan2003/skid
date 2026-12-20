@@ -32,30 +32,62 @@ done
 ((${#missing[@]} == 0)) || die "missing: ${missing[*]}. Install them, then run this again."
 ((${#urls[@]} > 0)) || die "this skid has no URL to configure (SKID_SETUP_URLS)."
 
-# 2. The key, and the first URL that accepts it.
+# 2. Auth mode: OIDC local proxy (when SKID_AUTH_MODE=oidc, or when the server
+# enables OIDC CLI login and no static key is provided) vs static client key.
+oidc_mode=0
+oidc_upstream=
+oidc_port=${SKID_OIDC_PROXY_PORT:-8318}
 key=${SKID_API_KEY:-}
-if [[ -z $key && -s $keyfile ]]; then key=$(<"$keyfile"); fi
-# The key file factory's earlier skid-client.sh wrote.
-if [[ -z $key && -s $config/factory/skid.key ]]; then key=$(<"$config/factory/skid.key"); fi
-if [[ -z $key ]]; then
-  [[ -r /dev/tty ]] || die "no key: set SKID_API_KEY, or run this from a terminal."
-  read -rsp "skid client key: " key </dev/tty
-  echo >&2
+if [[ ${SKID_AUTH_MODE:-} == "oidc" ]] || { [[ -z $key && ! -s $keyfile && ! -s $config/factory/skid.key ]]; }; then
+  for candidate in "${urls[@]}"; do
+    oidc_cfg=$(curl -fsS --connect-timeout 5 --max-time 10 "$candidate/v1/skid/auth/oidc/config" 2>/dev/null || true)
+    if [[ -n $oidc_cfg ]] && python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("cli_enabled") else 1)' "$oidc_cfg" 2>/dev/null; then
+      oidc_mode=1
+      oidc_upstream=$candidate
+      break
+    fi
+  done
 fi
-key=${key//[$'\r\n\t ']/}
-[[ -n $key ]] || die "no key given."
 
-url=
-for candidate in "${urls[@]}"; do
-  status=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 20 \
-    -H @<(printf 'Authorization: Bearer %s\n' "$key") "$candidate/v1/models" 2>/dev/null || true)
-  case $status in
-    200) url=$candidate; break ;;
-    401 | 403) die "$candidate rejected the key." ;;
-  esac
-done
-[[ -n $url ]] || die "could not reach skid at: ${urls[*]}"
-echo "skid setup: using $url"
+if (( oidc_mode == 1 )); then
+  auth_bin="${HOME}/.local/bin/skid-auth"
+  mkdir -p "$(dirname "$auth_bin")"
+  cat >"$auth_bin.tmp" <<'SKID_OIDC_PROXY_EOF'
+<% .OIDCProxy %>SKID_OIDC_PROXY_EOF
+  chmod 0755 "$auth_bin.tmp"
+  mv "$auth_bin.tmp" "$auth_bin"
+
+  if [[ ! -s $config/skid/oidc-tokens.json ]] || ! "$auth_bin" token >/dev/null 2>&1; then
+    "$auth_bin" login --upstream "$oidc_upstream"
+  fi
+
+  url="$oidc_upstream"
+  keyfile="$config/skid/oidc-access-token"
+  echo "skid setup: using OIDC credential helper ($auth_bin token) against $url"
+else
+  if [[ -z $key && -s $keyfile ]]; then key=$(<"$keyfile"); fi
+  # The key file factory's earlier skid-client.sh wrote.
+  if [[ -z $key && -s $config/factory/skid.key ]]; then key=$(<"$config/factory/skid.key"); fi
+  if [[ -z $key ]]; then
+    [[ -r /dev/tty ]] || die "no key: set SKID_API_KEY, or run this from a terminal."
+    read -rsp "skid client key: " key </dev/tty
+    echo >&2
+  fi
+  key=${key//[$'\r\n\t ']/}
+  [[ -n $key ]] || die "no key given."
+
+  url=
+  for candidate in "${urls[@]}"; do
+    status=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 20 \
+      -H @<(printf 'Authorization: Bearer %s\n' "$key") "$candidate/v1/models" 2>/dev/null || true)
+    case $status in
+      200) url=$candidate; break ;;
+      401 | 403) die "$candidate rejected the key." ;;
+    esac
+  done
+  [[ -n $url ]] || die "could not reach skid at: ${urls[*]}"
+  echo "skid setup: using $url"
+fi
 
 # 3. Read every config first, so a file this cannot parse stops the run
 # before anything is written.
@@ -70,9 +102,11 @@ for path in sys.argv[1:]:
 PY
 
 umask 077
-mkdir -p "$(dirname "$keyfile")"
-printf '%s\n' "$key" >"$keyfile.tmp" && mv "$keyfile.tmp" "$keyfile"
-unset key
+if (( oidc_mode == 0 )); then
+  mkdir -p "$(dirname "$keyfile")"
+  printf '%s\n' "$key" >"$keyfile.tmp" && mv "$keyfile.tmp" "$keyfile"
+  unset key
+fi
 
 # backup <file>: keep the copy from before the first run.
 backup() { [[ ! -e $1 || -e $1.bak-skid ]] || cp -p -- "$1" "$1.bak-skid"; }
@@ -80,13 +114,13 @@ backup() { [[ ! -e $1 || -e $1.bak-skid ]] || cp -p -- "$1" "$1.bak-skid"; }
 # 4. Claude Code: skid's base URL and the key through a helper.
 mkdir -p "$claude_dir"
 backup "$claude_dir/settings.json"
-python3 -I - "$claude_dir/settings.json" "$url" "$keyfile" <<'PY'
+python3 -I - "$claude_dir/settings.json" "$url" "$keyfile" "${auth_bin:-}" <<'PY'
 import json, os, shlex, sys
-path, url, keyfile = sys.argv[1:4]
+path, url, keyfile, auth_bin = sys.argv[1:5]
 s = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) > 0 else {}
 env = s.setdefault("env", {})
 env["ANTHROPIC_BASE_URL"] = url
-s["apiKeyHelper"] = "cat " + shlex.quote(keyfile)
+s["apiKeyHelper"] = (shlex.quote(auth_bin) + " token") if auth_bin else ("cat " + shlex.quote(keyfile))
 with open(path + ".tmp", "w") as f:
     json.dump(s, f, indent=2)
     f.write("\n")
@@ -97,9 +131,9 @@ PY
 mkdir -p "$codex_dir"
 touch "$codex_dir/config.toml"
 backup "$codex_dir/config.toml"
-python3 -I - "$codex_dir/config.toml" "$url/v1" "$keyfile" <<'PY'
+python3 -I - "$codex_dir/config.toml" "$url/v1" "$keyfile" "${auth_bin:-}" <<'PY'
 import json, os, re, sys
-path, url, keyfile = sys.argv[1:4]
+path, url, keyfile, auth_bin = sys.argv[1:5]
 text = open(path).read()
 # Drop earlier skid and cliproxy provider tables, with their subtables.
 text = re.sub(r'(?ms)^\[model_providers\.(cliproxy|skid)(\.[^\]]*)?\]\n.*?(?=^\[|\Z)', '', text)
@@ -107,6 +141,8 @@ first = re.search(r'(?m)^\[', text)
 cut = first.start() if first else len(text)
 top = re.sub(r'(?m)^model_provider\s*=.*(\n|\Z)', '', text[:cut]).strip("\n")
 rest = re.sub(r'(?m)^(model_provider\s*=\s*)"cliproxy"', r'\1"skid"', text[cut:]).strip("\n")
+auth_cmd = auth_bin if auth_bin else "cat"
+auth_args = ["token"] if auth_bin else [keyfile]
 block = (
     '[model_providers.skid]\n'
     'name = "skid"\n'
@@ -115,8 +151,8 @@ block = (
     'supports_websockets = true\n'
     '\n'
     '[model_providers.skid.auth]\n'
-    'command = "cat"\n'
-    f'args = [{json.dumps(keyfile)}]\n'
+    f'command = {json.dumps(auth_cmd)}\n'
+    f'args = {json.dumps(auth_args)}\n'
 )
 parts = [p for p in ((top + "\n" if top else "") + 'model_provider = "skid"\n', rest, block) if p]
 with open(path + ".tmp", "w") as f:

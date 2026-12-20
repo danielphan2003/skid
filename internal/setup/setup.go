@@ -33,6 +33,9 @@ const (
 //go:embed opencode-cliproxy.ts
 var plugin string
 
+//go:embed skid-oidc-proxy.py
+var oidcProxy string
+
 //go:embed setup.sh.tmpl
 var bashTemplate string
 
@@ -48,6 +51,7 @@ type scriptData struct {
 	URLs         []string
 	Plugin       string
 	PluginCommit string
+	OIDCProxy    string
 }
 
 // Register adds the two script routes. They need no client key: the scripts
@@ -55,11 +59,15 @@ type scriptData struct {
 func Register(engine *gin.Engine) {
 	engine.GET("/setup", func(c *gin.Context) { serve(c, bashScript) })
 	engine.GET("/setup.ps1", func(c *gin.Context) { serve(c, powershellScript) })
+	engine.GET("/setup/oidc-proxy.py", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Data(http.StatusOK, "text/x-python; charset=utf-8", []byte(oidcProxy))
+	})
 }
 
 func serve(c *gin.Context, script *template.Template) {
 	var out bytes.Buffer
-	data := scriptData{URLs: urls(c.Request), Plugin: plugin, PluginCommit: PluginCommit}
+	data := scriptData{URLs: urls(c.Request), Plugin: plugin, PluginCommit: PluginCommit, OIDCProxy: oidcProxy}
 	if errRender := script.Execute(&out, data); errRender != nil {
 		log.WithError(errRender).Error("setup: render script")
 		c.String(http.StatusInternalServerError, "setup script unavailable\n")
