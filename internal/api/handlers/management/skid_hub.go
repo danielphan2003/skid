@@ -214,13 +214,6 @@ func (h *Handler) hubAuthFiles(c *gin.Context, grant skidusers.Grant) {
 				files = append(files, entry)
 			}
 		}
-		if openCodeGoAsXAI() && skidusers.ProviderAllowed(opencodego.ProviderKey, h.hubScopes(grant)...) {
-			for _, entry := range opencodeGoAuthFileEntries(auths, "", "", false, false, time.Now(), true) {
-				if entry["provider"] == "xai" {
-					files = append(files, trimHubEntry(entry))
-				}
-			}
-		}
 	}
 	for _, w := range hubQuotaWindows(grant) {
 		files = append(files, gin.H{
@@ -327,19 +320,6 @@ func (h *Handler) hubAPICall(c *gin.Context, grant skidusers.Grant) {
 		}
 		c.JSON(http.StatusOK, apiCallResponse{StatusCode: http.StatusNotFound, Body: `{"error":"no such limit"}`})
 		return
-	}
-
-	// An OpenCode Go key's usage window, listed as an xai account.
-	if openCodeGoAsXAI() {
-		if goAuth, window, ok := h.openCodeGoXAIAuth(index); ok {
-			if method != http.MethodGet || !isGrokUsage(target) || goAuth.Disabled ||
-				!skidusers.ProviderAllowed(opencodego.ProviderKey, h.hubScopes(grant)...) {
-				c.JSON(http.StatusForbidden, gin.H{"error": "that request is not a usage request"})
-				return
-			}
-			h.serveOpenCodeGoAsGrokUsage(c, goAuth, window, "")
-			return
-		}
 	}
 
 	auth := h.authByIndex(index)

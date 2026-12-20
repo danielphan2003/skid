@@ -11,7 +11,6 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/opencodego"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -315,39 +314,5 @@ func TestHubCacheIgnoresURLSpelling(t *testing.T) {
 	}
 	if n := recorder.count(); n != 1 {
 		t.Fatalf("three spellings of one usage request reached the provider %d times", n)
-	}
-}
-
-// OpenCode Go's windows, listed as xai accounts, reach user keys that may use
-// Go's models, under the provider key Go's models are registered with.
-func TestHubListsOpenCodeGoWindowsForKeysThatMayUseGo(t *testing.T) {
-	t.Setenv(openCodeGoAsXAIEnv, "1")
-	router, unscoped, _, store := hubTestRouter(t)
-	goAuth := &coreauth.Auth{ID: "openai-compatibility:opencode-go:hubtest", Provider: opencodego.ProviderKey, Label: "opencode-go",
-		Status: coreauth.StatusActive, Attributes: map[string]string{"api_key": testGoKey,
-			"base_url": "https://opencode.ai/inference/go/openai/v1", "compat_name": "opencode-go", "provider_key": opencodego.ProviderKey}}
-	registerAuthForLookupTest(t, lastHubHandler.authManager, goAuth)
-	registry.GetGlobalRegistry().RegisterClient(goAuth.ID, opencodego.ProviderKey, []*registry.ModelInfo{{ID: "opencode-go/glm-hub-test", OwnedBy: "opencode-go"}})
-	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(goAuth.ID) })
-
-	u := store.Users()[0]
-	_, geminiOnly, err := store.CreateKey(u.ID, skidusers.KeyPatch{Scope: &skidusers.Scope{Models: []string{"gemini-*"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	goWindows := func(bearer string) int {
-		n := 0
-		for _, f := range hubFiles(t, router, bearer) {
-			if strings.Contains(f["id"].(string), ":xai:") {
-				n++
-			}
-		}
-		return n
-	}
-	if n := goWindows(unscoped); n != 3 {
-		t.Fatalf("an unscoped key sees %d Go windows, want 3", n)
-	}
-	if n := goWindows(geminiOnly); n != 0 {
-		t.Fatalf("a Gemini-only key sees %d Go windows", n)
 	}
 }

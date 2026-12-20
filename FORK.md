@@ -277,22 +277,6 @@ API differs). On top of that:
   the login out, the user hub neither lists nor reads it, and the generic
   `api-call` refuses every `/v1internal:` request to Google's Cloud Code hosts.
   The v8 credentials list still shows the login, for the dashboard.
-- **Shown as Grok in T3, for now** (`internal/api/handlers/management/api_call_opencode_go.go`).
-  T3 reads only `codex`, `claude` and `xai` accounts from a hub.
-  With `SKID_T3_OPENCODE_GO_AS_XAI=1` in skid's environment, the hub for skid
-  user keys also lists each Go key as three `xai` accounts, one per usage
-  window, because Grok's billing response (and T3's reader) holds one window:
-  emails "OpenCode Go 5h", "OpenCode Go weekly" and "OpenCode Go monthly"
-  ("OpenCode Go 2 5h" and so on for a second key), IDs `<key ID>:xai:<window>`,
-  auth indexes `<key index>:<window>`. The Grok usage request T3 makes for each
-  (`https://cli-chat-proxy.grok.com/v1/billing`) is answered from Go's usage
-  endpoint with that window in Grok's shape; T3 labels the 5-hour one
-  "Subscription". Such an account answers nothing else. The management key's
-  own `GET /v0/management/auth-files` list never carries them. T3 under the management key reads Go from factory's HTTP
-  quota source (`hosts/supercomputer/install/.local/bin/t3-quota`), which needs
-  the plain `opencode-go` entries. Unset the variable once T3 reads
-  `opencode-go` from a hub, or skid's users lose Go's windows.
-
 To go back to the generic provider, rename the entry (keep `prefix`, so model
 names don't change) and give it a `models` list again.
 

@@ -101,7 +101,7 @@ func (m *machine) checkT3(t *testing.T, r setupRunner, hubTakesKey bool) {
 	got := decodeJSON(t, read(t, m.t3Settings()))
 	want := decodeJSON(t, seedT3(m.server.URL))
 	if hubTakesKey {
-		want["usageLimitSources"].(map[string]any)["skid"].(map[string]any)["managementKey"] = psKey
+		delete(want["usageLimitSources"].(map[string]any), "skid")
 		want["usageLimitSources"].(map[string]any)["skid-quota"].(map[string]any)["managementKey"] = psKey
 	}
 	want["providerInstances"].(map[string]any)["antigravity"] = map[string]any{
@@ -216,7 +216,6 @@ func TestSetupAddsASkidUsageSourceToT3(t *testing.T) {
 		}
 		got := decodeJSON(t, read(t, m.t3Settings()))
 		sameValue(t, "T3 usage sources", got["usageLimitSources"], map[string]any{
-			"skid":       map[string]any{"kind": "cliproxy", "label": "skid", "url": m.server.URL, "managementKey": psKey, "enabled": true},
 			"skid-quota": map[string]any{"kind": "http", "label": "skid token limits", "url": m.server.URL + "/quota", "managementKey": psKey, "enabled": true}})
 	})
 }
@@ -292,12 +291,12 @@ func TestSetupNeverOverwritesAnotherDriversInstance(t *testing.T) {
 func TestSetupCorrectsAWrongInlineKey(t *testing.T) {
 	eachRunner(t, func(t *testing.T, r setupRunner) {
 		m := newMachine(t, allTools...)
-		write(t, m.t3Settings(), `{"usageLimitSources": {"skid": {"kind": "cliproxy", "url": "`+m.server.URL+`", "managementKey": "stale-inline-key", "enabled": true}}}`+"\n")
-		write(t, m.t3Secret("usage-limit-source-"+b64url("skid")), psKey)
+		write(t, m.t3Settings(), `{"usageLimitSources": {"skid-quota": {"kind": "http", "label": "skid token limits", "url": "`+m.server.URL+`/quota", "managementKey": "stale-inline-key", "enabled": true}}}`+"\n")
+		write(t, m.t3Secret("usage-limit-source-"+b64url("skid-quota")), psKey)
 		if out, err := r.run(t, m, psKey); err != nil {
 			t.Fatalf("setup failed: %v\n%s", err, out)
 		}
-		got := decodeJSON(t, read(t, m.t3Settings()))["usageLimitSources"].(map[string]any)["skid"].(map[string]any)
+		got := decodeJSON(t, read(t, m.t3Settings()))["usageLimitSources"].(map[string]any)["skid-quota"].(map[string]any)
 		if got["managementKey"] != psKey {
 			t.Fatalf("managementKey = %v, want the client key", got["managementKey"])
 		}

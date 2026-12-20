@@ -156,8 +156,7 @@ key works there in place of the management key:
 - `auth-files` lists the enabled `codex`, `claude` and `xai` accounts whose
   provider serves a model the key (and its user) may use, with only the fields
   T3 reads, plus one `xai` account per quota window that has a limit (the fuller of the key's and the user's), named `skid daily limit` and
-  so on, which T3 shows under Grok. With `SKID_T3_OPENCODE_GO_AS_XAI`, the
-  OpenCode Go windows are listed too when the key may use `opencode-go`.
+  so on, which T3 shows under Grok.
 - `api-call` only makes the usage requests T3 makes for those accounts. skid
   builds the request itself: the URL must be one of them, only known headers
   pass, the account's token goes into `Authorization` only, redirects are not
@@ -173,26 +172,23 @@ key works there in place of the management key:
   login ban, so the management key must differ from every client key.
 
 Only OAuth logins are listed or read: an API key account's key is never sent
-to a usage host. The one exception is OpenCode Go under
-`SKID_T3_OPENCODE_GO_AS_XAI`, whose key reaches only Go's own usage endpoint,
-as for the admin. The hub ignores `allow-remote`: a user key reads usage from
+to a usage host. The hub ignores `allow-remote`: a user key reads usage from
 anywhere skid is reachable. It honors an `access.model-scopes` rule that names
 the key, but not rules picked by headers alone (T3 sends its own headers) or a
 catch-all rule (with neither keys nor headers), which Claude Code's header rule
 usually comes before: the hub may list an account that one of the key's CLIs
 cannot use. A Codex usage answer includes the account's email, as `auth-files`
-does. The setup script switches T3's skid usage source from the
-management key to the machine's key once skid accepts that key for the hub.
+does.
 
-T3's HTTP usage source can also read `GET /quota` with the same client key.
-It returns version 1 quota JSON containing the key and user's daily, weekly
-and monthly token usage (with percentage and cap when a limit is configured,
-or the user's aggregate token counts when unlimited), plus one account per
-upstream subscription (Claude, Codex, Grok and OpenCode Go) whose provider is
-allowed by the key's effective scope. Upstream subscription reads share the
-one-minute hub cache and omit account emails. The setup scripts add this HTTP
-source alongside the `cliproxy` hub, and the route refuses management keys,
-sessions and keys that do not belong to an enabled user.
+The setup scripts configure T3's HTTP quota source (`GET /quota`) with the
+client key and remove any legacy `cliproxy` hub source pointing at skid.
+`GET /quota` returns version 1 quota JSON containing the key and user's daily,
+weekly and monthly token usage (with percentage and cap when a limit is
+configured, or the user's aggregate token counts when unlimited), plus one
+account per upstream subscription (Claude, Codex, Grok and OpenCode Go) whose
+provider is allowed by the key's effective scope. Upstream subscription reads
+share the one-minute hub cache and omit account emails. The route refuses
+management keys, sessions and keys that do not belong to an enabled user.
 
 ## Moving an existing setup over
 
