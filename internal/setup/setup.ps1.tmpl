@@ -265,15 +265,7 @@ if ($t3Installed) {
         $v -is [pscustomobject] -and $v.PSObject.Properties['kind'] -and $v.kind -eq 'cliproxy' -and $v.PSObject.Properties['url'] -and ($ours -contains (Origin ([string]$v.url)))
       })
     foreach ($p in $mine) {
-      $current = if ($p.Value.PSObject.Properties['managementKey']) { $p.Value.managementKey } else { $null }
-      if (-not (Current $current "usage-limit-source-$(B64Url $p.Name)")) {
-        Set-Property $p.Value 'managementKey' $key
-      }
-    }
-    if (-not $mine) {
-      $id = 'skid'
-      while ($sources.PSObject.Properties[$id]) { $id += '-2' }
-      Set-Property $sources $id ([pscustomobject][ordered]@{ kind = 'cliproxy'; label = 'skid'; url = $url; managementKey = $key; enabled = $true })
+      $sources.PSObject.Properties.Remove($p.Name)
     }
     $quotaUrl = "$url/quota"
     $quotaSource = @($sources.PSObject.Properties | Where-Object {

@@ -186,7 +186,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 			files = append(files, entry)
 		}
 	}
-	files = append(files, opencodeGoAuthFileEntries(auths, nameFilter, authIndexFilter, quota.v8, cooldownsKnown, observedAt, false)...)
+	files = append(files, opencodeGoAuthFileEntries(auths, nameFilter, authIndexFilter, quota.v8, cooldownsKnown, observedAt)...)
 	sort.Slice(files, func(i, j int) bool {
 		nameI, _ := files[i]["name"].(string)
 		nameJ, _ := files[j]["name"].(string)

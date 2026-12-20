@@ -251,14 +251,7 @@ if reported == "204":
     sources = s.setdefault("usageLimitSources", {})
     mine = [i for i, v in sources.items() if isinstance(v, dict) and v.get("kind") == "cliproxy" and origin(str(v.get("url", ""))) in ours]
     for i in mine:
-        if not current(sources[i].get("managementKey"), "usage-limit-source-" + b64(i)):
-            sources[i]["managementKey"] = key
-            changed = True
-    if not mine:
-        i = "skid"
-        while i in sources:
-            i += "-2"
-        sources[i] = {"kind": "cliproxy", "label": "skid", "url": url, "managementKey": key, "enabled": True}
+        del sources[i]
         changed = True
     quota_url = url + "/quota"
     quota_id = next((i for i, v in sources.items() if isinstance(v, dict) and v.get("kind") == "http" and origin(str(v.get("url", ""))) in ours and urlsplit(str(v.get("url", ""))).path.rstrip("/") == "/quota"), None)
