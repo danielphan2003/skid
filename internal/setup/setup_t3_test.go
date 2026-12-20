@@ -28,7 +28,7 @@ func seedT3(skidURL string) string {
   "favorites": [{"provider": "codex", "model": "gpt-6"}],
   "usageLimitSources": {
     "skid": {"kind": "cliproxy", "label": "skid", "url": "` + skidURL + `/management.html", "managementKey": "` + t3Redacted + `", "enabled": true},
-    "skid-quota": {"kind": "http", "label": "skid token limits", "url": "` + skidURL + `/quota", "managementKey": "` + t3Redacted + `", "enabled": true},
+    "skid-quota": {"kind": "http", "label": "skid", "url": "` + skidURL + `/quota", "managementKey": "` + t3Redacted + `", "enabled": true},
     "other": {"kind": "cliproxy", "url": "https://other.example.com", "managementKey": "` + t3Redacted + `", "enabled": true}
   },
   "providerInstances": {"opencode": {"driver": "opencode", "enabled": true}}
@@ -216,7 +216,7 @@ func TestSetupAddsASkidUsageSourceToT3(t *testing.T) {
 		}
 		got := decodeJSON(t, read(t, m.t3Settings()))
 		sameValue(t, "T3 usage sources", got["usageLimitSources"], map[string]any{
-			"skid-quota": map[string]any{"kind": "http", "label": "skid token limits", "url": m.server.URL + "/quota", "managementKey": psKey, "enabled": true}})
+			"skid-quota": map[string]any{"kind": "http", "label": "skid", "url": m.server.URL + "/quota", "managementKey": psKey, "enabled": true}})
 	})
 }
 
@@ -291,7 +291,7 @@ func TestSetupNeverOverwritesAnotherDriversInstance(t *testing.T) {
 func TestSetupCorrectsAWrongInlineKey(t *testing.T) {
 	eachRunner(t, func(t *testing.T, r setupRunner) {
 		m := newMachine(t, allTools...)
-		write(t, m.t3Settings(), `{"usageLimitSources": {"skid-quota": {"kind": "http", "label": "skid token limits", "url": "`+m.server.URL+`/quota", "managementKey": "stale-inline-key", "enabled": true}}}`+"\n")
+		write(t, m.t3Settings(), `{"usageLimitSources": {"skid-quota": {"kind": "http", "label": "skid", "url": "`+m.server.URL+`/quota", "managementKey": "stale-inline-key", "enabled": true}}}`+"\n")
 		write(t, m.t3Secret("usage-limit-source-"+b64url("skid-quota")), psKey)
 		if out, err := r.run(t, m, psKey); err != nil {
 			t.Fatalf("setup failed: %v\n%s", err, out)

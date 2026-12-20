@@ -304,7 +304,7 @@ if reported == "204":
         i = "skid-quota"
         while i in sources:
             i += "-2"
-        sources[i] = {"kind": "http", "label": "skid token limits", "url": quota_url, "managementKey": key, "enabled": True}
+        sources[i] = {"kind": "http", "label": "skid", "url": quota_url, "managementKey": key, "enabled": True}
         changed = True
     else:
         quota = sources[quota_id]
