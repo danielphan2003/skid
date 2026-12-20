@@ -295,9 +295,23 @@ try {
 
 # 8. T3 Code, when it is installed: its usage limits read skid with this key
 # instead of the management key, and its Antigravity provider runs on skid.
-# T3 moves a key written into settings.json into its own secret store.
+# In OIDC mode, point T3 Code (Antigravity + usage limits) at the local
+# skid-auth proxy on 127.0.0.1:8318 so tokens auto-refresh without expiry.
 if ($t3Installed) {
+  $t3Url = $url
   $key = (Read-Text $keyFile).Trim()
+  if ($oidcMode) {
+    $t3Url = 'http://127.0.0.1:8318'
+    $key = 'skid-oidc-local'
+    try {
+      $psArgs = "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcScriptPath`" serve -Listen 127.0.0.1:8318"
+      $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs
+      $trigger = New-ScheduledTaskTrigger -AtLogOn
+      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+      Register-ScheduledTask -TaskName 'skid-auth-proxy' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+      Start-ScheduledTask -TaskName 'skid-auth-proxy' | Out-Null
+    } catch { }
+  }
   # The usage hub takes the key only once it is a skid user's key, which is
   # when skid took the machine report above.
   $hubTakesKey = $machineReported
@@ -322,7 +336,7 @@ if ($t3Installed) {
       "$($x.Scheme)://$($x.Host.ToLowerInvariant()):$($x.Port)"
     } catch { $null }
   }
-  $ours = @(@($urls) + $url | ForEach-Object { Origin $_ })
+  $ours = @(@($urls) + $url + $t3Url + 'http://127.0.0.1:8318' | ForEach-Object { Origin $_ })
   $before = $t3Settings | ConvertTo-Json -Depth 32 -Compress
   $notes = @()
   if ($hubTakesKey) {
@@ -335,7 +349,7 @@ if ($t3Installed) {
     foreach ($p in $mine) {
       $sources.PSObject.Properties.Remove($p.Name)
     }
-    $quotaUrl = "$url/quota"
+    $quotaUrl = "$t3Url/quota"
     $quotaSource = @($sources.PSObject.Properties | Where-Object {
       if ($_.Value -isnot [pscustomobject] -or $_.Value.kind -ne 'http' -or -not $_.Value.url) { return $false }
       try {
@@ -375,7 +389,7 @@ if ($t3Installed) {
   $inst = $instances.$name
   # First pointed at skid when its base URL is not skid's yet.
   $first = -not ($inst.PSObject.Properties['environment'] -and @($inst.environment | Where-Object {
-        $_ -is [pscustomobject] -and $_.PSObject.Properties['name'] -and $_.name -eq 'GOOGLE_GEMINI_BASE_URL' -and $_.PSObject.Properties['value'] -and $_.value -eq $url
+        $_ -is [pscustomobject] -and $_.PSObject.Properties['name'] -and $_.name -eq 'GOOGLE_GEMINI_BASE_URL' -and $_.PSObject.Properties['value'] -and $_.value -eq $t3Url
       }).Count -gt 0)
   Set-Property $inst 'driver' 'antigravity'
   if (-not $inst.PSObject.Properties['displayName']) { Set-Property $inst 'displayName' 'Antigravity' }
@@ -391,11 +405,11 @@ if ($t3Installed) {
   if ($inst.PSObject.Properties['environment']) { $environment = @($inst.environment) }
   $isBaseUrl = { param($v) $v -is [pscustomobject] -and $v.PSObject.Properties['name'] -and $v.name -eq 'GOOGLE_GEMINI_BASE_URL' }
   $baseUrls = @($environment | Where-Object { & $isBaseUrl $_ })
-  $current = $baseUrls.Count -eq 1 -and $baseUrls[0].PSObject.Properties['value'] -and $baseUrls[0].value -ceq $url -and
+  $current = $baseUrls.Count -eq 1 -and $baseUrls[0].PSObject.Properties['value'] -and $baseUrls[0].value -ceq $t3Url -and
     $baseUrls[0].PSObject.Properties['sensitive'] -and $baseUrls[0].sensitive -eq $false
   if (-not $current) {
     $kept = @($environment | Where-Object { -not (& $isBaseUrl $_) })
-    Set-Property $inst 'environment' @($kept + [pscustomobject][ordered]@{ name = 'GOOGLE_GEMINI_BASE_URL'; value = $url; sensitive = $false })
+    Set-Property $inst 'environment' @($kept + [pscustomobject][ordered]@{ name = 'GOOGLE_GEMINI_BASE_URL'; value = $t3Url; sensitive = $false })
   }
   $notes += 'Antigravity runs on skid'
   if (($t3Settings | ConvertTo-Json -Depth 32 -Compress) -cne $before) {

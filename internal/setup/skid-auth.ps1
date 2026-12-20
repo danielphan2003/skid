@@ -2,9 +2,10 @@
 # Supports Windows PowerShell 5.1 and PowerShell 7+ with zero external dependencies.
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('login', 'token')]
+  [ValidateSet('login', 'token', 'serve')]
   [string]$Command,
-  [string]$Upstream = ''
+  [string]$Upstream = '',
+  [string]$Listen = '127.0.0.1:8318'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,7 @@ Set-StrictMode -Version 3
 $configDir = Join-Path $HOME '.config\skid'
 $tokenFile = Join-Path $configDir 'oidc-tokens.json'
 $accessTokenFile = Join-Path $configDir 'oidc-access-token'
+$machineFile = Join-Path $configDir 'machine.json'
 
 function ConvertTo-Base64Url([byte[]]$Bytes) {
   [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
@@ -143,20 +145,18 @@ function Invoke-Login([string]$BaseUrl) {
   [Console]::Error.WriteLine("skid-auth: signed in and saved tokens to $tokenFile")
 }
 
-function Invoke-Token {
+function Get-ValidToken([switch]$ForceRefresh) {
   if (-not (Test-Path -LiteralPath $tokenFile)) {
     throw "skid-auth: not signed in ($tokenFile not found); run 'skid-auth.ps1 login'"
   }
   $data = [IO.File]::ReadAllText($tokenFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  if ($data.access_token -and $now -lt ([int64]$data.expires_at - 60)) {
-    Write-Output $data.access_token
-    return
+  if (-not $ForceRefresh -and $data.access_token -and $now -lt ([int64]$data.expires_at - 60)) {
+    return $data
   }
   if (-not $data.refresh_token) {
-    if ($data.access_token -and $now -lt [int64]$data.expires_at) {
-      Write-Output $data.access_token
-      return
+    if (-not $ForceRefresh -and $data.access_token -and $now -lt [int64]$data.expires_at) {
+      return $data
     }
     throw "skid-auth: access token expired and no refresh token available; run 'skid-auth.ps1 login'"
   }
@@ -172,8 +172,162 @@ function Invoke-Token {
   }
   $data.expires_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + $expiresIn
   Save-Tokens $data
+  return $data
+}
+
+function Invoke-Token {
+  $data = Get-ValidToken
   Write-Output $data.access_token
+}
+
+function Get-MachineHeaders {
+  $headers = @{}
+  if (Test-Path -LiteralPath $machineFile) {
+    try {
+      $m = [IO.File]::ReadAllText($machineFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
+      if ($m.PSObject.Properties['id'] -and $m.id) { $headers['X-Skid-Machine-Id'] = [string]$m.id }
+      if ($m.PSObject.Properties['label'] -and $m.label) { $headers['X-Skid-Machine'] = [string]$m.label }
+      if ($m.PSObject.Properties['os'] -and $m.os) { $headers['X-Skid-OS'] = [string]$m.os }
+      if ($m.PSObject.Properties['kind'] -and $m.kind) { $headers['X-Skid-Machine-Kind'] = [string]$m.kind }
+    } catch {}
+  }
+  return $headers
+}
+
+function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride) {
+  Add-Type -AssemblyName System.Net.Http
+  $handler = New-Object System.Net.Http.HttpClientHandler
+  $handler.AllowAutoRedirect = $false
+  $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::None
+  $client = New-Object System.Net.Http.HttpClient ($handler)
+  $client.Timeout = [TimeSpan]::FromMinutes(10)
+
+  $hopByHop = @(
+    'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+    'te', 'trailers', 'transfer-encoding', 'upgrade', 'host', 'content-length',
+    'authorization', 'x-api-key', 'x-goog-api-key'
+  )
+  $respSkip = @(
+    'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+    'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length'
+  )
+
+  $prefix = "http://$($BindAddr.TrimEnd('/'))/"
+  $listener = New-Object Net.HttpListener
+  $listener.Prefixes.Add($prefix)
+  $listener.Start()
+  [Console]::Error.WriteLine("skid-auth: proxy listening on $prefix")
+
+  try {
+    while ($listener.IsListening) {
+      $ctx = $listener.GetContext()
+      try {
+        if ($ctx.Request.Url.AbsolutePath -eq '/healthz') {
+          $ok = [Text.Encoding]::UTF8.GetBytes("ok`n")
+          $ctx.Response.StatusCode = 200
+          $ctx.Response.ContentType = 'text/plain'
+          $ctx.Response.ContentLength64 = $ok.Length
+          $ctx.Response.OutputStream.Write($ok, 0, $ok.Length)
+          $ctx.Response.Close()
+          continue
+        }
+
+        $bodyBytes = $null
+        if ($ctx.Request.HasEntityBody) {
+          $ms = New-Object IO.MemoryStream
+          try {
+            $ctx.Request.InputStream.CopyTo($ms)
+            $bodyBytes = $ms.ToArray()
+          } finally { $ms.Dispose() }
+        }
+
+        $machineHeaders = Get-MachineHeaders
+        $resp = $null
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+          $tokData = Get-ValidToken -ForceRefresh:($attempt -eq 1)
+          $base = if ($UpstreamOverride) { $UpstreamOverride } else { [string]$tokData.upstream }
+          if (-not $base) { throw 'skid-auth: no upstream configured' }
+          $targetUri = $base.TrimEnd('/') + $ctx.Request.RawUrl
+
+          $reqMsg = New-Object System.Net.Http.HttpRequestMessage (
+            (New-Object System.Net.Http.HttpMethod $ctx.Request.HttpMethod),
+            $targetUri
+          )
+          if ($null -ne $bodyBytes -and $bodyBytes.Length -gt 0) {
+            $reqMsg.Content = New-Object System.Net.Http.ByteArrayContent (,$bodyBytes)
+            if ($ctx.Request.ContentType) {
+              $null = $reqMsg.Content.Headers.TryAddWithoutValidation('Content-Type', $ctx.Request.ContentType)
+            }
+          }
+          foreach ($hk in $ctx.Request.Headers.AllKeys) {
+            if (-not $hk) { continue }
+            $hl = $hk.ToLowerInvariant()
+            if ($hopByHop -contains $hl -or $hl -eq 'content-type') { continue }
+            $hv = $ctx.Request.Headers[$hk]
+            if (-not $reqMsg.Headers.TryAddWithoutValidation($hk, $hv) -and $null -ne $reqMsg.Content) {
+              $null = $reqMsg.Content.Headers.TryAddWithoutValidation($hk, $hv)
+            }
+          }
+          $null = $reqMsg.Headers.TryAddWithoutValidation('Authorization', "Bearer $($tokData.access_token)")
+          foreach ($mk in $machineHeaders.Keys) {
+            $null = $reqMsg.Headers.TryAddWithoutValidation($mk, $machineHeaders[$mk])
+          }
+
+          $resp = $client.SendAsync($reqMsg, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+          if ([int]$resp.StatusCode -eq 401 -and $attempt -eq 0) {
+            $resp.Dispose()
+            $reqMsg.Dispose()
+            continue
+          }
+          $reqMsg.Dispose()
+          break
+        }
+
+        try {
+          $ctx.Response.StatusCode = [int]$resp.StatusCode
+          foreach ($h in $resp.Headers) {
+            if ($respSkip -contains $h.Key.ToLowerInvariant()) { continue }
+            foreach ($v in $h.Value) {
+              try { $ctx.Response.AddHeader($h.Key, $v) } catch {}
+            }
+          }
+          foreach ($h in $resp.Content.Headers) {
+            $hl = $h.Key.ToLowerInvariant()
+            if ($respSkip -contains $hl) { continue }
+            if ($hl -eq 'content-type') {
+              $ctx.Response.ContentType = ($h.Value -join ', ')
+            } else {
+              foreach ($v in $h.Value) {
+                try { $ctx.Response.AddHeader($h.Key, $v) } catch {}
+              }
+            }
+          }
+          $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+          try {
+            $stream.CopyTo($ctx.Response.OutputStream)
+          } finally { $stream.Dispose() }
+        } finally {
+          $resp.Dispose()
+          $ctx.Response.Close()
+        }
+      } catch {
+        try {
+          $errBytes = [Text.Encoding]::UTF8.GetBytes("skid-auth proxy error: $($_.Exception.Message)`n")
+          $ctx.Response.StatusCode = 502
+          $ctx.Response.ContentType = 'text/plain'
+          $ctx.Response.ContentLength64 = $errBytes.Length
+          $ctx.Response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+          $ctx.Response.Close()
+        } catch {}
+      }
+    }
+  } finally {
+    $listener.Stop()
+    $listener.Close()
+    $client.Dispose()
+  }
 }
 
 if ($Command -eq 'login') { Invoke-Login $Upstream }
 elseif ($Command -eq 'token') { Invoke-Token }
+elseif ($Command -eq 'serve') { Invoke-Serve $Listen $Upstream }
