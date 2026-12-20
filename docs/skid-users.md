@@ -189,14 +189,14 @@ does. The setup script switches T3's skid usage source from the
 management key to the machine's key once skid accepts that key for the hub.
 
 T3's HTTP usage source can also read `GET /quota` with the same client key.
-It returns version 1 quota JSON with one account for that key and its user,
-showing daily, weekly and monthly token usage whether or not a limit is
-configured. Without a limit on either the key or its user, the window reports
-the user's aggregate usage. With a limit, it reports the fuller of the key's
-own limit and the user's aggregate limit, including tokens used and percentage.
-The setup scripts add this HTTP source alongside the `cliproxy` hub, and the
-route refuses management keys, sessions and keys that do not belong to an
-enabled user.
+It returns version 1 quota JSON containing the key and user's daily, weekly
+and monthly token usage (with percentage and cap when a limit is configured,
+or the user's aggregate token counts when unlimited), plus one account per
+upstream subscription (Claude, Codex, Grok and OpenCode Go) whose provider is
+allowed by the key's effective scope. Upstream subscription reads share the
+one-minute hub cache and omit account emails. The setup scripts add this HTTP
+source alongside the `cliproxy` hub, and the route refuses management keys,
+sessions and keys that do not belong to an enabled user.
 
 ## Moving an existing setup over
 
