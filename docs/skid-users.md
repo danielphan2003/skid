@@ -190,11 +190,13 @@ management key to the machine's key once skid accepts that key for the hub.
 
 T3's HTTP usage source can also read `GET /quota` with the same client key.
 It returns version 1 quota JSON with one account for that key and its user,
-showing daily, weekly and monthly token limits when configured. For each
-window it reports the fuller of the key's own limit and the user's aggregate
-limit. The setup scripts add this HTTP source alongside the `cliproxy` hub,
-and the route refuses management keys, sessions and keys that do not belong
-to an enabled user.
+showing daily, weekly and monthly token usage whether or not a limit is
+configured. Without a limit on either the key or its user, the window reports
+the user's aggregate usage. With a limit, it reports the fuller of the key's
+own limit and the user's aggregate limit, including tokens used and percentage.
+The setup scripts add this HTTP source alongside the `cliproxy` hub, and the
+route refuses management keys, sessions and keys that do not belong to an
+enabled user.
 
 ## Moving an existing setup over
 
