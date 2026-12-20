@@ -73,7 +73,7 @@ func Init(configFilePath string) {
 const RequireKeyEnv = "SKID_REQUIRE_KEY"
 
 func requireKey() bool {
-	if strings.TrimSpace(os.Getenv(PanelURLEnv)) != "" {
+	if strings.TrimSpace(os.Getenv(PanelURLEnv)) != "" || loadOIDCConfig().cliEnabled() {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(RequireKeyEnv))) {
@@ -139,7 +139,7 @@ func UserRouteAllowed(method, path string) bool {
 // Authenticate accepts an enabled user key. A disabled or deleted user key is
 // denied outright, so a copy left in config.yaml's api-keys cannot get in;
 // anything else is left to the other providers.
-func (accessProvider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
+func (accessProvider) Authenticate(ctx context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
 	store := Default()
 	if !configHasKeys.Load() && !storeBroken.Load() && !store.HasUsers() && !requireKey() {
 		if len(sdkaccess.RegisteredProviders()) > 1 {
@@ -154,19 +154,28 @@ func (accessProvider) Authenticate(_ context.Context, r *http.Request) (*sdkacce
 	if len(candidates) == 0 {
 		return nil, sdkaccess.NewNoCredentialsError()
 	}
-	if store == nil {
-		return nil, sdkaccess.NewInvalidCredentialError()
-	}
 	refusedAny := false
 	for _, c := range candidates {
-		_, ok, refused := store.Lookup(c.value)
+		if store != nil {
+			_, ok, refused := store.Lookup(c.value)
+			switch {
+			case refused:
+				refusedAny = true
+				continue
+			case ok && (r.URL == nil || !UserRouteAllowed(r.Method, r.URL.Path)):
+				return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "this route is not available to user keys", StatusCode: http.StatusForbidden}
+			case ok:
+				return &sdkaccess.Result{Provider: AccessProviderType, Principal: c.value, Metadata: map[string]string{"source": c.source}}, nil
+			}
+		}
+		principal, ok, refused := VerifyOIDCBearer(ctx, c.value)
 		switch {
 		case refused:
 			refusedAny = true
-		case ok && (r.URL == nil || !UserRouteAllowed(r.Method, r.URL.Path)):
+		case ok && !strings.HasPrefix(principal, OIDCAdminPrincipalPrefix) && (r.URL == nil || !UserRouteAllowed(r.Method, r.URL.Path)):
 			return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "this route is not available to user keys", StatusCode: http.StatusForbidden}
 		case ok:
-			return &sdkaccess.Result{Provider: AccessProviderType, Principal: c.value, Metadata: map[string]string{"source": c.source}}, nil
+			return &sdkaccess.Result{Provider: AccessProviderType, Principal: principal, Metadata: map[string]string{"source": c.source, "auth": "oidc"}}, nil
 		}
 	}
 	if refusedAny {

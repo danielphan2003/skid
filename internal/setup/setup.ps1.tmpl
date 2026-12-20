@@ -39,30 +39,62 @@ $missing = @('claude', 'codex', 'opencode') | Where-Object { -not (Get-Command $
 if ($missing) { Fail "missing: $($missing -join ' '). Install them, then run this again." }
 if (-not $urls) { Fail 'this skid has no URL to configure (SKID_SETUP_URLS).' }
 
-# 2. The key, and the first URL that accepts it.
+# 2. Auth mode: OIDC credential helper (when $env:SKID_AUTH_MODE -eq 'oidc',
+# or when the server enables OIDC CLI login and no static key is provided) vs
+# static client key.
+$oidcMode = $false
+$oidcAuthScript = Join-Path $configDir 'skid\skid-auth.ps1'
 $key = $env:SKID_API_KEY
-if (-not $key -and (Test-Path -LiteralPath $keyFile)) { $key = Get-Content -Raw -LiteralPath $keyFile }
-if (-not $key) {
-  $secure = Read-Host -AsSecureString 'skid client key'
-  $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
-}
-$key = ($key -replace '\s', '')
-if (-not $key) { Fail 'no key given.' }
-
-$url = $null
-foreach ($candidate in $urls) {
-  try {
-    $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Headers @{ Authorization = "Bearer $key" } -Uri "$candidate/v1/models"
-    $url = $candidate
-    break
-  } catch {
-    $status = 0
-    if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
-    if ($status -eq 401 -or $status -eq 403) { Fail "$candidate rejected the key." }
+if ($env:SKID_AUTH_MODE -eq 'oidc' -or (-not $key -and -not (Test-Path -LiteralPath $keyFile))) {
+  foreach ($candidate in $urls) {
+    try {
+      $oidcCfg = Invoke-RestMethod -TimeoutSec 10 -Uri "$candidate/v1/skid/auth/oidc/config"
+      if ($oidcCfg.PSObject.Properties['cli_enabled'] -and $oidcCfg.cli_enabled) {
+        $oidcMode = $true
+        $url = $candidate
+        break
+      }
+    } catch {}
   }
 }
-if (-not $url) { Fail "could not reach skid at: $($urls -join ' ')" }
-Write-Host "skid setup: using $url"
+
+if ($oidcMode) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $oidcAuthScript) | Out-Null
+  $authScriptBody = @'
+<% .OIDCAuthPS1 %>'@
+  Write-Text $oidcAuthScript (($authScriptBody -replace "`r`n", "`n") + "`n")
+  $tokenFile = Join-Path $configDir 'skid\oidc-tokens.json'
+  $needLogin = -not (Test-Path -LiteralPath $tokenFile)
+  if (-not $needLogin) {
+    try { $null = & $oidcAuthScript token } catch { $needLogin = $true }
+  }
+  if ($needLogin) { & $oidcAuthScript login -Upstream $url }
+  $keyFile = Join-Path $configDir 'skid\oidc-access-token'
+  Write-Host "skid setup: using OIDC credential helper ($oidcAuthScript token) against $url"
+} else {
+  if (-not $key -and (Test-Path -LiteralPath $keyFile)) { $key = Get-Content -Raw -LiteralPath $keyFile }
+  if (-not $key) {
+    $secure = Read-Host -AsSecureString 'skid client key'
+    $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+  }
+  $key = ($key -replace '\s', '')
+  if (-not $key) { Fail 'no key given.' }
+
+  $url = $null
+  foreach ($candidate in $urls) {
+    try {
+      $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Headers @{ Authorization = "Bearer $key" } -Uri "$candidate/v1/models"
+      $url = $candidate
+      break
+    } catch {
+      $status = 0
+      if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+      if ($status -eq 401 -or $status -eq 403) { Fail "$candidate rejected the key." }
+    }
+  }
+  if (-not $url) { Fail "could not reach skid at: $($urls -join ' ')" }
+  Write-Host "skid setup: using $url"
+}
 
 # 3. Read every config first, so a file this cannot parse stops the run
 # before anything is written.
@@ -113,33 +145,40 @@ function Backup([string]$path) {
   if ((Test-Path -LiteralPath $path) -and -not (Test-Path -LiteralPath "$path.bak-skid")) { Copy-Item -LiteralPath $path -Destination "$path.bak-skid" }
 }
 
-New-Item -ItemType Directory -Force -Path (Split-Path $keyFile) | Out-Null
-# The key goes into a file that is locked to the current user before the key is written.
-$keyTmp = "$keyFile.tmp"
-New-Item -ItemType File -Force -Path $keyTmp | Out-Null
-if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-  # /inheritance:r alone keeps the SYSTEM and Administrators entries that a new file gets from
-  # its creator's token, so remove them by SID (their names are localized).
-  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $null = icacls $keyTmp /inheritance:r /remove:g '*S-1-5-18' '*S-1-5-32-544' /grant:r "*${me}:(R,W,D)"
-  if ($LASTEXITCODE -ne 0) {
-    Remove-Item -Force -LiteralPath $keyTmp
-    Fail 'could not restrict the key file to the current user.'
+if (-not $oidcMode) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $keyFile) | Out-Null
+  # The key goes into a file that is locked to the current user before the key is written.
+  $keyTmp = "$keyFile.tmp"
+  New-Item -ItemType File -Force -Path $keyTmp | Out-Null
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    # /inheritance:r alone keeps the SYSTEM and Administrators entries that a new file gets from
+    # its creator's token, so remove them by SID (their names are localized).
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $null = icacls $keyTmp /inheritance:r /remove:g '*S-1-5-18' '*S-1-5-32-544' /grant:r "*${me}:(R,W,D)"
+    if ($LASTEXITCODE -ne 0) {
+      Remove-Item -Force -LiteralPath $keyTmp
+      Fail 'could not restrict the key file to the current user.'
+    }
   }
+  [IO.File]::WriteAllText($keyTmp, $key, (New-Object Text.UTF8Encoding $false))
+  Move-Item -Force -LiteralPath $keyTmp -Destination $keyFile
+  Remove-Variable key
 }
-[IO.File]::WriteAllText($keyTmp, $key, (New-Object Text.UTF8Encoding $false))
-Move-Item -Force -LiteralPath $keyTmp -Destination $keyFile
-Remove-Variable key
 $keyPath = Slashed $keyFile
 # The path sits in a single-quoted string, where a quote (C:\Users\O'Brien) is doubled.
 $quotedKeyPath = $keyPath.Replace("'", "''")
 $readKey = "(Get-Content -Raw -LiteralPath '$quotedKeyPath').Trim()"
+$authScriptSlashed = Slashed $oidcAuthScript
 
 # 4. Claude Code: skid's base URL and the key through a helper.
 Backup $claudeSettingsPath
 if (-not $claudeSettings.PSObject.Properties['env']) { Set-Property $claudeSettings 'env' ([pscustomobject]@{}) }
 Set-Property $claudeSettings.env 'ANTHROPIC_BASE_URL' $url
-Set-Property $claudeSettings 'apiKeyHelper' "powershell -NoProfile -Command `"$readKey`""
+if ($oidcMode) {
+  Set-Property $claudeSettings 'apiKeyHelper' "powershell -NoProfile -ExecutionPolicy Bypass -File `"$authScriptSlashed`" token"
+} else {
+  Set-Property $claudeSettings 'apiKeyHelper' "powershell -NoProfile -Command `"$readKey`""
+}
 Write-Json $claudeSettingsPath $claudeSettings
 
 # 5. Codex: provider skid on the Responses API, as the default.
@@ -155,6 +194,11 @@ $cut = if ($first.Success) { $first.Index } else { $text.Length }
 $top = ([regex]::Replace($text.Substring(0, $cut), '(?m)^model_provider\s*=.*(\n|\z)', '')).Trim("`n")
 $rest = ([regex]::Replace($text.Substring($cut), '(?m)^(model_provider\s*=\s*)"cliproxy"', '$1"skid"')).Trim("`n")
 $q = { param($s) '"' + ($s -replace '\\', '\\' -replace '"', '\"') + '"' }
+$codexAuthArgs = if ($oidcMode) {
+  "[`"-NoProfile`", `"-ExecutionPolicy`", `"Bypass`", `"-File`", $(& $q $authScriptSlashed), `"token`"]"
+} else {
+  "[`"-NoProfile`", `"-Command`", $(& $q $readKey)]"
+}
 $block = @(
   '[model_providers.skid]'
   'name = "skid"'
@@ -164,7 +208,7 @@ $block = @(
   ''
   '[model_providers.skid.auth]'
   'command = "powershell"'
-  "args = [`"-NoProfile`", `"-Command`", $(& $q $readKey)]"
+  "args = $codexAuthArgs"
 ) -join "`n"
 $head = if ($top) { "$top`nmodel_provider = `"skid`"" } else { 'model_provider = "skid"' }
 $parts = @($head, $rest, $block) | Where-Object { $_ }
@@ -176,6 +220,13 @@ New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
 $plugin = @'
 <% .Plugin %>'@
 Write-Text (Join-Path $pluginDir 'index.ts') (($plugin -replace "`r`n", "`n") + "`n")
+if ($oidcMode) {
+  $oidcPluginDir = Join-Path $opencodeDir 'plugins\skid-oidc'
+  New-Item -ItemType Directory -Force -Path $oidcPluginDir | Out-Null
+  $oidcPlugin = @'
+<% .OIDCPluginTS %>'@
+  Write-Text (Join-Path $oidcPluginDir 'index.ts') (($oidcPlugin -replace "`r`n", "`n") + "`n")
+}
 Backup $opencodeConfigPath
 if (-not $opencodeConfig.PSObject.Properties['$schema']) { Set-Property $opencodeConfig '$schema' 'https://opencode.ai/config.json' }
 if ($opencodeConfig.PSObject.Properties['provider']) {
@@ -186,9 +237,11 @@ $entry = [pscustomobject]@{ package = './plugins/skid'; options = [pscustomobjec
   baseURL = "$url/v1"; apiKey = "{file:$keyPath}"; providerID = 'skid'; name = 'skid' } }
 $plugins = @()
 if ($opencodeConfig.PSObject.Properties['plugins']) {
-  $plugins = @($opencodeConfig.plugins | Where-Object { -not ($_ -is [pscustomobject] -and $_.PSObject.Properties['package'] -and $_.package -eq './plugins/skid') })
+  $plugins = @($opencodeConfig.plugins | Where-Object { -not ($_ -is [pscustomobject] -and $_.PSObject.Properties['package'] -and ($_.package -eq './plugins/skid' -or $_.package -eq './plugins/skid-oidc')) })
 }
-Set-Property $opencodeConfig 'plugins' @($plugins + $entry)
+$newPlugins = @($entry)
+if ($oidcMode) { $newPlugins += [pscustomobject]@{ package = './plugins/skid-oidc' } }
+Set-Property $opencodeConfig 'plugins' @($plugins + $newPlugins)
 Write-Json $opencodeConfigPath $opencodeConfig
 
 Write-Host "skid setup: Claude Code, Codex and OpenCode now use $url"

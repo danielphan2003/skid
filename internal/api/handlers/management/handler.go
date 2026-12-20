@@ -18,6 +18,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginstore"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -468,6 +469,11 @@ func (h *Handler) authenticateManagementKey(cfg managementAuthConfig, clientIP s
 			ai.blockedUntil = time.Time{}
 		}
 		h.attemptsMu.Unlock()
+	}
+
+	if skidusers.ValidAdminSession(provided) {
+		reset()
+		return true, http.StatusOK, ""
 	}
 
 	if secretHash == "" && envSecret == "" {
