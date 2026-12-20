@@ -271,12 +271,14 @@ API differs). On top of that:
   paginated form of the legacy list (`page`, `page_size`) leaves them out too.
   An `api-call` with a Go key only reaches the entry's own host; any other URL
   is refused, so the key never leaves for another service.
-- **Antigravity is not a usage source.** Google flags accounts that call its
-  internal Cloud Code quota APIs and Antigravity exposes no quota API to
-  external clients (pingdotgg/t3code#43026). The legacy auth-files list leaves
-  the login out, the user hub neither lists nor reads it, and the generic
-  `api-call` refuses every `/v1internal:` request to Google's Cloud Code hosts.
-  The v8 credentials list still shows the login, for the dashboard.
+- **Antigravity quota via `agy usage --json`.** Google flags accounts that call its
+  internal Cloud Code quota APIs directly, so the legacy auth-files list leaves
+  the login out and the generic `api-call` refuses every `/v1internal:` request
+  to Google's Cloud Code hosts (the v8 credentials list still shows the login
+  for the dashboard). When `SKID_AGY_BIN` points to the official `antigravity`
+  CLI (`>= 1.5.22`), `GET /quota` runs `agy usage --json` with a short-lived
+  isolated token copy (cached for 1 minute) for callers whose scope permits
+  `antigravity`.
 To go back to the generic provider, rename the entry (keep `prefix`, so model
 names don't change) and give it a `models` list again.
 
