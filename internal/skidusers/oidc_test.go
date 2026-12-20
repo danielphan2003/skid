@@ -241,7 +241,7 @@ func TestOIDCClientTrackingAndDisable(t *testing.T) {
 	body := `{"id":"m_win11","label":"DESKTOP-DEC14","kind":"desktop","os":"Windows 11 Pro"}`
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/v1/skid/oidc/machine", strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer oidc-tok-1")
+	req.Header.Set("Authorization", "Bearer oidc-access-token-123")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Forwarded-For", "203.0.113.42")
 	req.Header.Set("User-Agent", "PowerShell/7.5 Windows")
@@ -264,7 +264,7 @@ func TestOIDCClientTrackingAndDisable(t *testing.T) {
 
 	// 2. Live API request updates IP and User-Agent.
 	apiReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	apiReq.Header.Set("Authorization", "Bearer oidc-tok-1")
+	apiReq.Header.Set("Authorization", "Bearer oidc-access-token-123")
 	apiReq.Header.Set("X-Forwarded-For", "198.51.100.7")
 	apiReq.Header.Set("User-Agent", "opencode/1.2.3")
 	apiReq.Header.Set("X-Skid-Machine-Id", "m_win11")
