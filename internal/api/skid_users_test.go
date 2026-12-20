@@ -93,7 +93,7 @@ func TestSkidUserQuotaIsAvailableAsT3HTTPSource(t *testing.T) {
 	}
 	quota := ojson.GetBytes(rr.Body.Bytes(), "accounts.0.windows")
 	if ojson.GetBytes(rr.Body.Bytes(), "version").Int() != 1 || ojson.GetBytes(rr.Body.Bytes(), "accounts.#").Int() != 1 ||
-		ojson.GetBytes(rr.Body.Bytes(), "accounts.0.label").String() != "skid token limits" {
+		ojson.GetBytes(rr.Body.Bytes(), "accounts.0.label").String() != "Token usage" {
 		t.Fatalf("unexpected quota envelope: %s", rr.Body.String())
 	}
 	for _, window := range []struct {
