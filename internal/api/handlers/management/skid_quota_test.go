@@ -98,10 +98,9 @@ func TestUserQuotaIncludesScopedSubscriptions(t *testing.T) {
 	}
 	t.Cleanup(skidusers.UseForTest(store))
 
-	// User 1 has HideOpenCodeGoWindows=true (must still see OpenCode Go in /quota) and full access.
+	// User 1 has full access.
 	email1 := "owner@example.com"
-	hideGo := true
-	u1, err := store.CreateUser(skidusers.UserPatch{Email: &email1, HideOpenCodeGoWindows: &hideGo})
+	u1, err := store.CreateUser(skidusers.UserPatch{Email: &email1})
 	if err != nil {
 		t.Fatal(err)
 	}

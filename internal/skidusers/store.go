@@ -106,11 +106,7 @@ type User struct {
 	Disabled  bool      `json:"disabled,omitempty"`
 	Scope     *Scope    `json:"scope,omitempty"`
 	Limits    Limits    `json:"limits"`
-	// HideOpenCodeGoWindows keeps the user's usage hub from listing Go's
-	// windows as xai accounts (see management.skid_hub). For clients that read
-	// Go from their own quota source instead.
-	HideOpenCodeGoWindows bool  `json:"hide_opencode_go_windows,omitempty"`
-	Keys                  []Key `json:"keys"`
+	Keys      []Key     `json:"keys"`
 }
 
 type session struct {
@@ -361,9 +357,6 @@ type Grant struct {
 	// Scopes are the user's ceiling and the key's own scope; nil allows all.
 	UserScope, KeyScope   *internalconfig.APIKeyModelScope
 	UserLimits, KeyLimits Limits
-	// HideOpenCodeGoWindows keeps the usage hub from listing Go's windows as
-	// xai accounts, for a client that reads Go from its own quota source.
-	HideOpenCodeGoWindows bool
 }
 
 // Lookup reports what a presented key is: ok with a grant for an enabled
@@ -389,7 +382,7 @@ func (s *Store) Lookup(key string) (grant Grant, ok, refused bool) {
 		return Grant{}, false, true
 	}
 	return Grant{Key: key, UserID: u.ID, KeyID: k.ID, UserScope: u.Scope.ModelScope(), KeyScope: k.Scope.ModelScope(),
-		UserLimits: u.Limits, KeyLimits: k.Limits, HideOpenCodeGoWindows: u.HideOpenCodeGoWindows}, true, false
+		UserLimits: u.Limits, KeyLimits: k.Limits}, true, false
 }
 
 // HasUsers reports whether any user exists or any user key was ever deleted.
@@ -440,9 +433,6 @@ type UserPatch struct {
 	Disabled *bool   `json:"disabled"`
 	Scope    *Scope  `json:"scope"`
 	Limits   *Limits `json:"limits"`
-	// HideOpenCodeGoWindows keeps the usage hub from listing Go's windows as
-	// xai accounts for this user's keys.
-	HideOpenCodeGoWindows *bool `json:"hide_opencode_go_windows"`
 	// ClearScope removes the user's ceiling scope.
 	ClearScope bool `json:"clear_scope"`
 }
@@ -522,9 +512,6 @@ func (s *Store) applyUserPatchLocked(u *User, p UserPatch) error {
 			return err
 		}
 		u.Limits = limits
-	}
-	if p.HideOpenCodeGoWindows != nil {
-		u.HideOpenCodeGoWindows = *p.HideOpenCodeGoWindows
 	}
 	return nil
 }

@@ -10,10 +10,7 @@ Code's usage limits) for the accounts its models run on. Code:
 ## Model
 
 - **User**: email (unique, used to sign in), name, disabled, and the admin's
-  ceiling over all of the user's keys: a `scope` and `limits`. The admin can
-  also set `hide_opencode_go_windows`, which keeps the temporary Go aliases
-  out of that user's usage hub (for a client that reads Go from its own quota
-  source).
+  ceiling over all of the user's keys: a `scope` and `limits`.
 - **Key**: name, disabled, `scope`, `limits` and `machine`. The admin can also
   disable a key (`admin_disabled`), which its user cannot undo; the user's own
   switch is separate. skid stores only
@@ -160,8 +157,7 @@ key works there in place of the management key:
   provider serves a model the key (and its user) may use, with only the fields
   T3 reads, plus one `xai` account per quota window that has a limit (the fuller of the key's and the user's), named `skid daily limit` and
   so on, which T3 shows under Grok. With `SKID_T3_OPENCODE_GO_AS_XAI`, the
-  OpenCode Go windows are listed too when the key may use `opencode-go` and
-  its user has not set `hide_opencode_go_windows`.
+  OpenCode Go windows are listed too when the key may use `opencode-go`.
 - `api-call` only makes the usage requests T3 makes for those accounts. skid
   builds the request itself: the URL must be one of them, only known headers
   pass, the account's token goes into `Authorization` only, redirects are not
