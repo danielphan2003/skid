@@ -98,11 +98,12 @@ func TestSkidUserQuotaIsAvailableAsT3HTTPSource(t *testing.T) {
 	}
 	for _, window := range []struct {
 		id      string
+		kind    string
 		percent int64
-	}{{"daily", 60}, {"weekly", 21}, {"monthly", 21}} {
+	}{{"daily", "other", 60}, {"weekly", "weekly", 21}, {"monthly", "monthly", 21}} {
 		entry := ojson.GetBytes(rr.Body.Bytes(), `accounts.0.windows.#(id=="`+window.id+`")`)
-		if !entry.Exists() || entry.Get("usedPercent").Int() != window.percent {
-			t.Errorf("%s window = %s, want %d%% of the effective key/user limit", window.id, quota.Raw, window.percent)
+		if !entry.Exists() || entry.Get("kind").String() != window.kind || entry.Get("usedPercent").Int() != window.percent {
+			t.Errorf("%s window = %s, want kind=%q and %d%% of the effective key/user limit", window.id, quota.Raw, window.kind, window.percent)
 		}
 	}
 	disabled := true

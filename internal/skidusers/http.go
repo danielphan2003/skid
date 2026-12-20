@@ -252,12 +252,16 @@ func userQuota(c *gin.Context) {
 				best = userWindow
 			}
 		}
-		kind := string(best.Window)
+		id := string(best.Window)
+		kind := id
+		if kind != "session" && kind != "weekly" && kind != "monthly" {
+			kind = "other"
+		}
 		window := gin.H{
-			"id": kind, "kind": kind, "label": strings.ToUpper(kind[:1]) + kind[1:],
+			"id": id, "kind": kind, "label": strings.ToUpper(id[:1]) + id[1:],
 			"usedPercent": 0,
-			"usedTokens": best.Used,
-			"resetsAt":   best.ResetAt.UTC().Format(time.RFC3339),
+			"usedTokens":  best.Used,
+			"resetsAt":    best.ResetAt.UTC().Format(time.RFC3339),
 		}
 		if best.Limit > 0 {
 			window["usedPercent"] = min(100, max(0, 100*float64(best.Used)/float64(best.Limit)))
