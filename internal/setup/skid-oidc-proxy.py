@@ -15,6 +15,7 @@ import http.client
 import http.server
 import json
 import os
+import platform
 import secrets
 import select
 import socket
@@ -32,6 +33,7 @@ from pathlib import Path
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "skid"
 TOKEN_FILE = CONFIG_DIR / "oidc-tokens.json"
 ACCESS_TOKEN_FILE = CONFIG_DIR / "oidc-access-token"
+MACHINE_FILE = CONFIG_DIR / "machine.json"
 HOP_HEADERS = frozenset({
     "connection",
     "keep-alive",
@@ -83,6 +85,52 @@ def _write_private(path: Path, text: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
     os.replace(tmp, path)
+
+
+def load_machine_info() -> dict[str, str]:
+    try:
+        data = json.loads(MACHINE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {k: str(v) for k, v in data.items() if v}
+    except OSError:
+        pass
+    except ValueError:
+        pass
+    return {
+        "label": platform.node()[:80],
+        "os": f"{platform.system()} {platform.release()}".strip()[:80],
+    }
+
+
+def report_machine(upstream: str, access_token: str) -> None:
+    info = load_machine_info()
+    if not info.get("id"):
+        id_file = CONFIG_DIR / "machine-id"
+        try:
+            mid = id_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            mid = "m_" + secrets.token_hex(8)
+            try:
+                CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+                _write_private(id_file, mid + "\n")
+            except OSError:
+                pass
+        info["id"] = mid
+    req = urllib.request.Request(
+        upstream.rstrip("/") + "/v1/skid/oidc/machine",
+        data=json.dumps(info).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+            "User-Agent": f"skid-auth/1 ({platform.system()} {platform.machine()})",
+        },
+        method="PUT",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+    except Exception:
+        pass
 
 
 def save_tokens(data: dict) -> None:
@@ -203,6 +251,7 @@ def cmd_login(upstream: str) -> None:
         "refresh_token": tok.get("refresh_token", ""),
         "expires_at": now + float(tok.get("expires_in", 300)),
     })
+    report_machine(meta["upstream"], tok["access_token"])
     print("skid-oidc-proxy: signed in and saved tokens to", TOKEN_FILE, file=sys.stderr)
 
 
@@ -302,6 +351,15 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                         continue
                     out_headers[k] = v
                 out_headers["Authorization"] = f"Bearer {access_token}"
+                machine_info = load_machine_info()
+                if machine_info.get("id"):
+                    out_headers["X-Skid-Machine-Id"] = str(machine_info["id"])
+                if machine_info.get("label"):
+                    out_headers["X-Skid-Machine"] = str(machine_info["label"])
+                if machine_info.get("os"):
+                    out_headers["X-Skid-OS"] = str(machine_info["os"])
+                if machine_info.get("kind"):
+                    out_headers["X-Skid-Machine-Kind"] = str(machine_info["kind"])
                 if body is not None:
                     out_headers["Content-Length"] = str(len(body))
 

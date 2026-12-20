@@ -214,3 +214,85 @@ func TestOIDCBearerAuthenticate(t *testing.T) {
 		t.Fatalf("Lookup(oidc principal) = ok:%v refused:%v grant:%+v", ok, refused, grant)
 	}
 }
+
+func TestOIDCClientTrackingAndDisable(t *testing.T) {
+	resetOIDCState()
+
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer UseForTest(s)()
+
+	u, err := s.CreateUser(UserPatch{Email: ptr("decth14@gmail.com"), Name: ptr("dec14th")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	idp := newMockOIDCProvider(t, u.Email, []string{"skid_users"})
+	t.Setenv(oidcCLIIssuerEnv, idp.URL)
+	t.Setenv(oidcCLIClientIDEnv, "skid-cli")
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	RegisterRoutes(r)
+
+	// 1. Report machine via PUT /v1/skid/oidc/machine.
+	body := `{"id":"m_win11","label":"DESKTOP-DEC14","kind":"desktop","os":"Windows 11 Pro"}`
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/v1/skid/oidc/machine", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer oidc-tok-1")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", "203.0.113.42")
+	req.Header.Set("User-Agent", "PowerShell/7.5 Windows")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("PUT /v1/skid/oidc/machine = %d: %s", w.Code, w.Body.String())
+	}
+
+	gotUser, err := s.User(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotUser.OIDCClients) != 1 {
+		t.Fatalf("expected 1 OIDCClient, got %+v", gotUser.OIDCClients)
+	}
+	c := gotUser.OIDCClients[0]
+	if c.ID != "m_win11" || c.Label != "DESKTOP-DEC14" || c.OS != "Windows 11 Pro" || c.IP != "203.0.113.42" || c.UserAgent != "PowerShell/7.5 Windows" {
+		t.Fatalf("unexpected OIDCClient: %+v", c)
+	}
+
+	// 2. Live API request updates IP and User-Agent.
+	apiReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	apiReq.Header.Set("Authorization", "Bearer oidc-tok-1")
+	apiReq.Header.Set("X-Forwarded-For", "198.51.100.7")
+	apiReq.Header.Set("User-Agent", "opencode/1.2.3")
+	apiReq.Header.Set("X-Skid-Machine-Id", "m_win11")
+	res, authErr := accessProvider{}.Authenticate(apiReq.Context(), apiReq)
+	if authErr != nil || res == nil {
+		t.Fatalf("Authenticate failed: res=%+v err=%+v", res, authErr)
+	}
+	gotUser, _ = s.User(u.ID)
+	if gotUser.OIDCClients[0].IP != "198.51.100.7" || gotUser.OIDCClients[0].UserAgent != "opencode/1.2.3" {
+		t.Fatalf("expected updated IP/UA, got %+v", gotUser.OIDCClients[0])
+	}
+
+	// 3. Disabling the OIDC client blocks subsequent Authenticate calls with 403.
+	disabled := true
+	if _, err := s.UpdateOIDCClient(u.ID, "m_win11", OIDCClientPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	_, authErr = accessProvider{}.Authenticate(apiReq.Context(), apiReq)
+	if authErr == nil || authErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for disabled OIDC client, got %+v", authErr)
+	}
+
+	// 4. Deleting the OIDC client removes it.
+	if err := s.DeleteOIDCClient(u.ID, "m_win11"); err != nil {
+		t.Fatal(err)
+	}
+	gotUser, _ = s.User(u.ID)
+	if len(gotUser.OIDCClients) != 0 {
+		t.Fatalf("expected 0 OIDCClients after delete, got %+v", gotUser.OIDCClients)
+	}
+}

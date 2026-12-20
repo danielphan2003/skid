@@ -202,10 +202,10 @@ echo "  Codex:       $codex_dir/config.toml"
 echo "  OpenCode:    $opencode_dir/opencode.json (provider skid, plugin opencode-cliproxy <% .PluginCommit %>)"
 echo "  Key:         $keyfile"
 
-# 7. Label the key with this machine, the way T3 Code names machines: the
-# friendly host name and a kind icon. A label the key's owner set stays.
-machine=$(python3 -I - <<'PY'
-import json, os, platform, re, subprocess
+# 7. Label the key or OIDC client with this machine, the way T3 Code names
+# machines: the friendly host name, OS, and a kind icon. A label the owner set stays.
+machine=$(python3 -I - "$keyfile" <<'PY'
+import json, os, platform, re, secrets, subprocess, sys
 def run(*cmd):
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
@@ -223,14 +223,18 @@ def apple(name):
         if n.startswith(prefix):
             return kind
     return ""
-label = kind = ""
+label = kind = os_name = ""
 if platform.system() == "Darwin":
     label = run("scutil", "--get", "ComputerName")
     m = re.search(r'"product-name"\s*=\s*<"([^"]+)">', run("ioreg", "-rd1", "-n", "product"))
     kind = apple(m.group(1) if m else "") or apple(run("sysctl", "-n", "hw.model"))
+    ver = run("sw_vers", "-productVersion")
+    os_name = f"macOS {ver}".strip() if ver else "macOS"
 else:
     m = re.search(r'^PRETTY_HOSTNAME=(.*)$', read("/etc/machine-info"), re.M)
     label = (m.group(1).strip().strip('"\'') if m else "") or run("hostnamectl", "--pretty")
+    om = re.search(r'^PRETTY_NAME=(.*)$', read("/etc/os-release"), re.M)
+    os_name = (om.group(1).strip().strip('"\'') if om else "") or f"{platform.system()} {platform.release()}".strip()
     if "microsoft" in read("/proc/sys/kernel/osrelease").lower():
         kind = "linux"
     else:
@@ -246,12 +250,36 @@ else:
         else:
             kind = apple(read(dmi + "product_name")) or chassis.get(read(dmi + "chassis_type"), "")
 label = label or platform.node()
-print(json.dumps({"label": label[:80], "kind": kind}))
+skid_dir = os.path.dirname(sys.argv[1])
+id_path = os.path.join(skid_dir, "machine-id")
+machine_id = read(id_path)
+if not machine_id:
+    machine_id = "m_" + secrets.token_hex(8)
+    try:
+        os.makedirs(skid_dir, exist_ok=True)
+        with open(id_path, "w") as f:
+            f.write(machine_id + "\n")
+        os.chmod(id_path, 0o600)
+    except OSError:
+        pass
+info = {"id": machine_id[:80], "label": label[:80], "kind": kind, "os": os_name[:80]}
+try:
+    with open(os.path.join(skid_dir, "machine.json"), "w") as f:
+        json.dump(info, f)
+        f.write("\n")
+    os.chmod(os.path.join(skid_dir, "machine.json"), 0o600)
+except OSError:
+    pass
+print(json.dumps(info))
 PY
 )
+machine_endpoint="$url/v1/skid/key/machine"
+if [[ $oidc_mode == 1 ]]; then
+  machine_endpoint="$url/v1/skid/oidc/machine"
+fi
 reported=$(printf '%s' "$machine" | curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 20 -X PUT \
   -H @<(printf 'Authorization: Bearer %s\n' "$(<"$keyfile")") -H 'Content-Type: application/json' \
-  --data-binary @- "$url/v1/skid/key/machine" 2>/dev/null || true)
+  --data-binary @- "$machine_endpoint" 2>/dev/null || true)
 if [[ $reported == 204 ]]; then
   echo "  Machine:     $(printf '%s' "$machine" | python3 -I -c 'import json,sys; m=json.load(sys.stdin); print(m["label"] + (" (" + m["kind"] + ")" if m["kind"] else ""))')"
 fi

@@ -34,15 +34,16 @@ type KeyView struct {
 
 // UserView is a user as the dashboard shows them.
 type UserView struct {
-	ID                    string        `json:"id"`
-	Email                 string        `json:"email"`
-	Name                  string        `json:"name,omitempty"`
-	CreatedAt             time.Time     `json:"created_at"`
-	Disabled              bool          `json:"disabled"`
-	Scope                 *Scope        `json:"scope,omitempty"`
-	Limits    Limits        `json:"limits"`
-	Windows   []WindowUsage `json:"windows"`
-	Keys      []KeyView     `json:"keys"`
+	ID          string        `json:"id"`
+	Email       string        `json:"email"`
+	Name        string        `json:"name,omitempty"`
+	CreatedAt   time.Time     `json:"created_at"`
+	Disabled    bool          `json:"disabled"`
+	Scope       *Scope        `json:"scope,omitempty"`
+	Limits      Limits        `json:"limits"`
+	Windows     []WindowUsage `json:"windows"`
+	Keys        []KeyView     `json:"keys"`
+	OIDCClients []OIDCClient  `json:"oidc_clients"`
 }
 
 func (s *Store) keyView(k Key) KeyView {
@@ -55,9 +56,14 @@ func (s *Store) keyView(k Key) KeyView {
 }
 
 func (s *Store) userView(u User) UserView {
+	clients := slices.Clone(u.OIDCClients)
+	if clients == nil {
+		clients = []OIDCClient{}
+	}
+	sort.Slice(clients, func(i, j int) bool { return clients[i].LastSeen.After(clients[j].LastSeen) })
 	v := UserView{ID: u.ID, Email: u.Email, Name: u.Name, CreatedAt: u.CreatedAt, Disabled: u.Disabled,
 		Scope: u.Scope, Limits: u.Limits,
-		Windows: s.UserWindows(u.ID, u.Limits), Keys: []KeyView{}}
+		Windows: s.UserWindows(u.ID, u.Limits), Keys: []KeyView{}, OIDCClients: clients}
 	for _, k := range u.Keys {
 		v.Keys = append(v.Keys, s.keyView(k))
 	}
@@ -215,6 +221,7 @@ func RegisterRoutes(engine *gin.Engine) {
 	g.GET("/auth/oidc/callback", oidcCallbackHandler)
 	g.POST("/auth/oidc/exchange", oidcExchangeHandler)
 	g.PUT("/key/machine", reportMachine)
+	g.PUT("/oidc/machine", reportOIDCMachine)
 
 	authed := g.Group("", sessionAuth)
 	authed.POST("/auth/logout", logout)
@@ -223,6 +230,8 @@ func RegisterRoutes(engine *gin.Engine) {
 	authed.POST("/keys", createMyKey)
 	authed.PATCH("/keys/:id", updateMyKey)
 	authed.DELETE("/keys/:id", deleteMyKey)
+	authed.PATCH("/oidc/clients/:id", updateMyOIDCClient)
+	authed.DELETE("/oidc/clients/:id", deleteMyOIDCClient)
 	authed.GET("/usage", myUsage)
 }
 
@@ -402,6 +411,67 @@ func reportMachine(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+func reportOIDCMachine(c *gin.Context) {
+	s := storeOr503(c)
+	if s == nil {
+		return
+	}
+	token := bearer(c.GetHeader("Authorization"))
+	principal, ok, _ := VerifyOIDCBearer(c.Request.Context(), token)
+	if !ok || !strings.HasPrefix(principal, OIDCPrincipalPrefix) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid OIDC token"})
+		return
+	}
+	var body struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+		Kind  string `json:"kind"`
+		OS    string `json:"os"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	userID := strings.TrimPrefix(principal, OIDCPrincipalPrefix)
+	ip := requestClientIP(c.Request)
+	ua := strings.TrimSpace(c.Request.UserAgent())
+	id := strings.TrimSpace(body.ID)
+	if id == "" {
+		id = "oidc-" + Hash(body.Label+"|"+body.OS+"|"+ip)[:12]
+	}
+	osName := strings.TrimSpace(body.OS)
+	if osName == "" {
+		osName = inferOSFromUA(ua)
+	}
+	if s.RecordOIDCClient(userID, id, body.Label, body.Kind, osName, ip, ua) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "OIDC client disabled"})
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func updateMyOIDCClient(c *gin.Context) {
+	var p OIDCClientPatch
+	if err := c.ShouldBindJSON(&p); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	client, err := Default().UpdateOIDCClient(sessionUser(c).ID, c.Param("id"), p)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"oidc_client": client})
+}
+
+func deleteMyOIDCClient(c *gin.Context) {
+	if err := Default().DeleteOIDCClient(sessionUser(c).ID, c.Param("id")); err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 // ConfigKeys is what importing needs from the management handler.
 type ConfigKeys interface {
 	HasClientAPIKey(key string) bool
@@ -419,6 +489,8 @@ func RegisterAdminRoutes(g gin.IRoutes, keys ConfigKeys) {
 	g.POST("/skid/users/:id/keys", func(c *gin.Context) { adminCreateKey(c, keys) })
 	g.PATCH("/skid/users/:id/keys/:keyId", adminUpdateKey)
 	g.DELETE("/skid/users/:id/keys/:keyId", adminDeleteKey)
+	g.PATCH("/skid/users/:id/oidc-clients/:clientId", adminUpdateOIDCClient)
+	g.DELETE("/skid/users/:id/oidc-clients/:clientId", adminDeleteOIDCClient)
 	g.GET("/skid/users/:id/usage", adminUsage)
 	g.GET("/skid/models", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"models": AllowedModels()}) })
 }
@@ -576,6 +648,36 @@ func adminDeleteKey(c *gin.Context) {
 		return
 	}
 	if err := s.DeleteKey(c.Param("id"), c.Param("keyId")); err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func adminUpdateOIDCClient(c *gin.Context) {
+	s := storeOr503(c)
+	if s == nil {
+		return
+	}
+	var p OIDCClientPatch
+	if err := c.ShouldBindJSON(&p); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	client, err := s.UpdateOIDCClient(c.Param("id"), c.Param("clientId"), p)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"oidc_client": client})
+}
+
+func adminDeleteOIDCClient(c *gin.Context) {
+	s := storeOr503(c)
+	if s == nil {
+		return
+	}
+	if err := s.DeleteOIDCClient(c.Param("id"), c.Param("clientId")); err != nil {
 		writeErr(c, err)
 		return
 	}

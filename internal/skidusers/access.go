@@ -2,6 +2,7 @@ package skidusers
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -175,6 +176,12 @@ func (accessProvider) Authenticate(ctx context.Context, r *http.Request) (*sdkac
 		case ok && !strings.HasPrefix(principal, OIDCAdminPrincipalPrefix) && (r.URL == nil || !UserRouteAllowed(r.Method, r.URL.Path)):
 			return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "this route is not available to user keys", StatusCode: http.StatusForbidden}
 		case ok:
+			if store != nil && strings.HasPrefix(principal, OIDCPrincipalPrefix) {
+				userID := strings.TrimPrefix(principal, OIDCPrincipalPrefix)
+				if recordOIDCRequestClient(store, userID, r) {
+					return nil, &sdkaccess.AuthError{Code: sdkaccess.AuthErrorCodeDenied, Message: "OIDC client disabled", StatusCode: http.StatusForbidden}
+				}
+			}
 			return &sdkaccess.Result{Provider: AccessProviderType, Principal: principal, Metadata: map[string]string{"source": c.source, "auth": "oidc"}}, nil
 		}
 	}
@@ -229,4 +236,84 @@ func bearer(header string) string {
 		return strings.TrimSpace(token)
 	}
 	return header
+}
+
+func requestClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if ip := strings.TrimSpace(first); ip != "" {
+			return ip
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func inferOSFromUA(ua string) string {
+	low := strings.ToLower(ua)
+	switch {
+	case strings.Contains(low, "windows"):
+		return "Windows"
+	case strings.Contains(low, "mac os x"), strings.Contains(low, "macintosh"), strings.Contains(low, "darwin"):
+		return "macOS"
+	case strings.Contains(low, "android"):
+		return "Android"
+	case strings.Contains(low, "iphone"), strings.Contains(low, "ipad"), strings.Contains(low, "ios"):
+		return "iOS"
+	case strings.Contains(low, "linux"), strings.Contains(low, "ubuntu"), strings.Contains(low, "fedora"):
+		return "Linux"
+	default:
+		return ""
+	}
+}
+
+func uaFamily(ua string) string {
+	ua = strings.TrimSpace(ua)
+	if ua == "" {
+		return "unknown"
+	}
+	first, _, _ := strings.Cut(ua, " ")
+	name, _, _ := strings.Cut(first, "/")
+	if name == "" {
+		return first
+	}
+	return name
+}
+
+func recordOIDCRequestClient(store *Store, userID string, r *http.Request) bool {
+	if store == nil || r == nil || userID == "" {
+		return false
+	}
+	ip := requestClientIP(r)
+	ua := strings.TrimSpace(r.UserAgent())
+	clientID := cleanText(r.Header.Get("X-Skid-Machine-Id"), maxLabelLength)
+	label := cleanText(r.Header.Get("X-Skid-Machine"), maxLabelLength)
+	kind := strings.TrimSpace(r.Header.Get("X-Skid-Machine-Kind"))
+	osName := cleanText(r.Header.Get("X-Skid-OS"), maxOSLength)
+	if osName == "" {
+		osName = inferOSFromUA(ua)
+	}
+	if clientID == "" {
+		fam := uaFamily(ua)
+		clientID = "oidc-" + Hash(ip+"|"+fam)[:12]
+		if label == "" {
+			if fam != "unknown" && ip != "" {
+				label = fam + " (" + ip + ")"
+			} else if ip != "" {
+				label = ip
+			} else {
+				label = fam
+			}
+		}
+	}
+	return store.RecordOIDCClient(userID, clientID, label, kind, osName, ip, ua)
 }

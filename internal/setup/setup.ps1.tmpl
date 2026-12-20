@@ -249,10 +249,15 @@ Write-Host "  Codex:       $codexConfigPath"
 Write-Host "  OpenCode:    $opencodeConfigPath (provider skid, plugin opencode-cliproxy <% .PluginCommit %>)"
 Write-Host "  Key:         $keyFile"
 
-# 7. Label the key with this machine, the way T3 Code names machines: the
-# computer name and a kind icon. A label the key's owner set stays.
+# 7. Label the key or OIDC client with this machine, the way T3 Code names
+# machines: the computer name, OS, and a kind icon. A label the owner set stays.
 $machineLabel = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { [Environment]::MachineName }
 $machineKind = ''
+$machineOS = [Environment]::OSVersion.VersionString
+try {
+  $osObj = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+  if ($osObj.Caption) { $machineOS = $osObj.Caption.Trim() }
+} catch { }
 try {
   $system = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
   $vendor = "$($system.Manufacturer) $($system.Model)".ToLowerInvariant()
@@ -267,11 +272,22 @@ try {
   }
 } catch { }
 if ($machineLabel.Length -gt 80) { $machineLabel = $machineLabel.Substring(0, 80) }
+if ($machineOS.Length -gt 80) { $machineOS = $machineOS.Substring(0, 80) }
+$machineIdPath = Join-Path (Split-Path $keyFile) 'machine-id'
+$machineId = ''
+if (Test-Path -LiteralPath $machineIdPath) { $machineId = (Read-Text $machineIdPath).Trim() }
+if (-not $machineId) {
+  $machineId = 'm_' + ([Guid]::NewGuid().ToString('N').Substring(0, 16))
+  try { Write-Text $machineIdPath ($machineId + "`n") } catch { }
+}
+$machineObj = [pscustomobject][ordered]@{ id = $machineId; label = $machineLabel; kind = $machineKind; os = $machineOS }
+try { Write-Json (Join-Path (Split-Path $keyFile) 'machine.json') $machineObj } catch { }
+$machineEndpoint = if ($oidcMode) { "$url/v1/skid/oidc/machine" } else { "$url/v1/skid/key/machine" }
 $machineReported = $false
 try {
-  $machineBody = [pscustomobject][ordered]@{ label = $machineLabel; kind = $machineKind } | ConvertTo-Json -Compress
+  $machineBody = $machineObj | ConvertTo-Json -Compress
   $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Method Put -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($machineBody)) `
-    -Headers @{ Authorization = "Bearer $((Read-Text $keyFile).Trim())" } -Uri "$url/v1/skid/key/machine"
+    -Headers @{ Authorization = "Bearer $((Read-Text $keyFile).Trim())" } -Uri $machineEndpoint
   $machineReported = $true
   $shown = if ($machineKind) { "$machineLabel ($machineKind)" } else { $machineLabel }
   Write-Host "  Machine:     $shown"

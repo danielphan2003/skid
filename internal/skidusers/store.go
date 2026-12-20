@@ -34,10 +34,15 @@ const (
 	usersFile        = "skid-users.json"
 	sessionTTL       = 30 * 24 * time.Hour
 	magicLinkTTL     = 15 * time.Minute
-	maxKeysPerUser   = 50
-	maxScopePatterns = 100
-	maxNameLength    = 80
-	maxLabelLength   = 80
+	maxKeysPerUser        = 50
+	maxOIDCClientsPerUser = 50
+	maxScopePatterns      = 100
+	maxNameLength         = 80
+	maxLabelLength        = 80
+	maxOSLength           = 80
+	maxIPLength           = 64
+	maxUserAgentLength    = 200
+	oidcClientSaveWindow  = 60 * time.Second
 )
 
 // MachineKinds are the machine icons T3 Code knows.
@@ -96,17 +101,31 @@ type Key struct {
 	Machine       *Machine `json:"machine,omitempty"`
 }
 
+// OIDCClient is a machine or harness that authenticated via an OIDC Bearer token.
+type OIDCClient struct {
+	ID        string    `json:"id"`
+	Label     string    `json:"label,omitempty"`
+	Kind      string    `json:"kind,omitempty"`
+	OS        string    `json:"os,omitempty"`
+	IP        string    `json:"ip,omitempty"`
+	UserAgent string    `json:"user_agent,omitempty"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+	Disabled  bool      `json:"disabled,omitempty"`
+}
+
 // User is someone skid's admin let in. Scope and Limits are the admin's
 // ceiling over all the user's keys.
 type User struct {
-	ID        string    `json:"id"`
-	Email     string    `json:"email"`
-	Name      string    `json:"name,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	Disabled  bool      `json:"disabled,omitempty"`
-	Scope     *Scope    `json:"scope,omitempty"`
-	Limits    Limits    `json:"limits"`
-	Keys      []Key     `json:"keys"`
+	ID          string       `json:"id"`
+	Email       string       `json:"email"`
+	Name        string       `json:"name,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
+	Disabled    bool         `json:"disabled,omitempty"`
+	Scope       *Scope       `json:"scope,omitempty"`
+	Limits      Limits       `json:"limits"`
+	Keys        []Key        `json:"keys"`
+	OIDCClients []OIDCClient `json:"oidc_clients,omitempty"`
 }
 
 type session struct {
@@ -423,6 +442,7 @@ func (s *Store) Users() []User {
 
 func copyUser(u User) User {
 	u.Keys = slices.Clone(u.Keys)
+	u.OIDCClients = slices.Clone(u.OIDCClients)
 	return u
 }
 
@@ -722,6 +742,147 @@ func (s *Store) ReportMachine(key string, m Machine) error {
 		return nil
 	}
 	k.Machine = clean
+	return s.saveLocked()
+}
+
+// RecordOIDCClient records or updates an OIDC machine/client for a user and
+// reports whether that client has been disabled.
+func (s *Store) RecordOIDCClient(userID, clientID, label, kind, osName, ip, userAgent string) bool {
+	if s == nil || userID == "" {
+		return false
+	}
+	clientID = cleanText(clientID, maxLabelLength)
+	if clientID == "" {
+		return false
+	}
+	label = cleanText(label, maxLabelLength)
+	kind = strings.TrimSpace(kind)
+	if kind != "" && !slices.Contains(MachineKinds, kind) {
+		kind = ""
+	}
+	osName = cleanText(osName, maxOSLength)
+	ip = cleanText(ip, maxIPLength)
+	userAgent = cleanText(userAgent, maxUserAgentLength)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ui := s.userIndexLocked(userID)
+	if ui < 0 {
+		return false
+	}
+	u := &s.data.Users[ui]
+	now := s.now().UTC()
+	idx := slices.IndexFunc(u.OIDCClients, func(c OIDCClient) bool { return c.ID == clientID })
+	if idx >= 0 {
+		c := &u.OIDCClients[idx]
+		if c.Disabled {
+			return true
+		}
+		changed := false
+		if label != "" && c.Label == "" {
+			c.Label = label
+			changed = true
+		}
+		if kind != "" && c.Kind != kind {
+			c.Kind = kind
+			changed = true
+		}
+		if osName != "" && c.OS != osName {
+			c.OS = osName
+			changed = true
+		}
+		if ip != "" && c.IP != ip {
+			c.IP = ip
+			changed = true
+		}
+		if userAgent != "" && c.UserAgent != userAgent {
+			c.UserAgent = userAgent
+			changed = true
+		}
+		needSave := changed || now.Sub(c.LastSeen) >= oidcClientSaveWindow
+		c.LastSeen = now
+		if needSave {
+			if err := s.saveLocked(); err != nil {
+				log.WithError(err).Warn("skid users: save oidc client")
+			}
+		}
+		return false
+	}
+	entry := OIDCClient{
+		ID:        clientID,
+		Label:     label,
+		Kind:      kind,
+		OS:        osName,
+		IP:        ip,
+		UserAgent: userAgent,
+		FirstSeen: now,
+		LastSeen:  now,
+	}
+	u.OIDCClients = append(u.OIDCClients, entry)
+	if len(u.OIDCClients) > maxOIDCClientsPerUser {
+		dropIdx := -1
+		for i, c := range u.OIDCClients {
+			if c.Disabled {
+				continue
+			}
+			if dropIdx < 0 || c.LastSeen.Before(u.OIDCClients[dropIdx].LastSeen) {
+				dropIdx = i
+			}
+		}
+		if dropIdx >= 0 {
+			u.OIDCClients = slices.Delete(u.OIDCClients, dropIdx, dropIdx+1)
+		}
+	}
+	if err := s.saveLocked(); err != nil {
+		log.WithError(err).Warn("skid users: save new oidc client")
+	}
+	return false
+}
+
+// OIDCClientPatch updates an OIDC client's label or disabled state.
+type OIDCClientPatch struct {
+	Label    *string `json:"label"`
+	Disabled *bool   `json:"disabled"`
+}
+
+// UpdateOIDCClient updates one OIDC client of a user.
+func (s *Store) UpdateOIDCClient(userID, clientID string, p OIDCClientPatch) (OIDCClient, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ui := s.userIndexLocked(userID)
+	if ui < 0 {
+		return OIDCClient{}, ErrNotFound
+	}
+	ci := slices.IndexFunc(s.data.Users[ui].OIDCClients, func(c OIDCClient) bool { return c.ID == clientID })
+	if ci < 0 {
+		return OIDCClient{}, ErrNotFound
+	}
+	c := &s.data.Users[ui].OIDCClients[ci]
+	if p.Label != nil {
+		c.Label = cleanText(*p.Label, maxLabelLength)
+	}
+	if p.Disabled != nil {
+		c.Disabled = *p.Disabled
+	}
+	if err := s.saveLocked(); err != nil {
+		return OIDCClient{}, err
+	}
+	return *c, nil
+}
+
+// DeleteOIDCClient removes one OIDC client from a user.
+func (s *Store) DeleteOIDCClient(userID, clientID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ui := s.userIndexLocked(userID)
+	if ui < 0 {
+		return ErrNotFound
+	}
+	ci := slices.IndexFunc(s.data.Users[ui].OIDCClients, func(c OIDCClient) bool { return c.ID == clientID })
+	if ci < 0 {
+		return ErrNotFound
+	}
+	s.data.Users[ui].OIDCClients = slices.Delete(s.data.Users[ui].OIDCClients, ci, ci+1)
 	return s.saveLocked()
 }
 

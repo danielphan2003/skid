@@ -8,8 +8,15 @@
 import { Plugin, Provider } from "@opencode/plugin/effect";
 import { Effect } from "effect";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname, release, type as osType } from "node:os";
 import { dirname, join } from "node:path";
+
+interface MachineInfo {
+  id?: string;
+  label?: string;
+  kind?: string;
+  os?: string;
+}
 
 interface TokenData {
   upstream?: string;
@@ -28,6 +35,23 @@ const configRoot = () =>
 
 const tokenFile = () => join(configRoot(), "skid", "oidc-tokens.json");
 const accessTokenFile = () => join(configRoot(), "skid", "oidc-access-token");
+const machineFile = () => join(configRoot(), "skid", "machine.json");
+
+let cachedMachine: MachineInfo | null = null;
+
+function getMachineInfo(): MachineInfo {
+  if (cachedMachine) return cachedMachine;
+  try {
+    cachedMachine = JSON.parse(readFileSync(machineFile(), "utf8")) as MachineInfo;
+    return cachedMachine;
+  } catch {
+    cachedMachine = {
+      label: hostname(),
+      os: `${osType()} ${release()}`.trim(),
+    };
+    return cachedMachine;
+  }
+}
 
 let inFlightRefresh: Promise<string | undefined> | null = null;
 
@@ -115,6 +139,11 @@ export default Plugin.define({
           const token = await getAccessToken(false);
           if (token) {
             u.request.headers.set("authorization", `Bearer ${token}`);
+            const m = getMachineInfo();
+            if (m.id) u.request.headers.set("x-skid-machine-id", m.id);
+            if (m.label) u.request.headers.set("x-skid-machine", m.label);
+            if (m.os) u.request.headers.set("x-skid-os", m.os);
+            if (m.kind) u.request.headers.set("x-skid-machine-kind", m.kind);
           }
         }),
       { providerID },
