@@ -114,8 +114,9 @@ func TestSkidUserQuotaIsAvailableAsT3HTTPSource(t *testing.T) {
 	}
 	_, _, unlimitedKey := skidUserKey(t, store, "unlimited@example.com", skidusers.UserPatch{}, skidusers.KeyPatch{})
 	if rr := serveScoped(server, http.MethodGet, "/quota", unlimitedKey, "", nil); rr.Code != http.StatusOK ||
-		ojson.GetBytes(rr.Body.Bytes(), "accounts.#").Int() != 0 {
-		t.Errorf("unlimited key quota = %d %s, want an empty successful source", rr.Code, rr.Body.String())
+		ojson.GetBytes(rr.Body.Bytes(), "accounts.#").Int() != 1 ||
+		ojson.GetBytes(rr.Body.Bytes(), "accounts.0.windows.#").Int() != 3 {
+		t.Errorf("unlimited key quota = %d %s, want one account with all usage windows", rr.Code, rr.Body.String())
 	}
 }
 
