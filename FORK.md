@@ -300,73 +300,58 @@ executor for one entry name keeps upstream edits to these lines:
 
 ## Updating
 
-skid takes upstream by merging an upstream release tag into `main`, not by
-rebasing (Daniel, 2026-11-12). A sync lands as a pull request merged with
-**Create a merge commit**, never squash or rebase: a squash would drop
-upstream's history from `main`, and the next merge would replay every
-conflict again. Feature pull requests still squash. The fork's own commits
-stay as they are, and `git diff <upstream-tag> main` shows the whole fork.
+skid is hosted on public Radicle (`rad:z3muvvf25uyQJoGzLEVtSAKGiZXJR`) and
+mirrored read-only to `danielphan2003/skid` on GitHub. skid takes upstream by
+merging an upstream release tag into `main`, not by rebasing. A sync lands as a
+Radicle patch merged with `--no-ff` (never squash or rebase): a squash would
+drop upstream's history from `main`, and the next merge would replay every
+conflict again. The fork's own commits stay as they are, and
+`git diff <upstream-tag> main` shows the whole fork.
 
 ```bash
-git fetch --no-tags upstream main
-git fetch --no-tags upstream tag v<upstream>      # never push upstream tags here
-git switch -c sync/upstream-v<upstream> origin/main
-git merge --no-ff -m "chore(upstream): merge CLIProxyAPI v<upstream>" v<upstream>
-go build ./...
-go test ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/... ./internal/setup/... ./internal/skidusers/... ./internal/opencodego/...
-go test -run OpenCodeGo ./internal/runtime/executor/
+git fetch --no-tags rad
+git fetch --no-tags upstream refs/tags/v<upstream>:refs/upstream/v<upstream>  # never push upstream tags here
+git switch -c sync/upstream-v<upstream> --no-track rad/main
+git merge --no-ff -m "chore(upstream): merge CLIProxyAPI v<upstream>" refs/upstream/v<upstream>
+sh ci.sh
 ```
 
 Fix what the merge breaks in a separate commit on the same branch, so the
-merge commit stays upstream's. Once the pull request merges, tag the commit
-you deploy, so the image's version reads from it and deployments pinned to it
-can still fetch it: `git tag v<upstream>-skid.<n> <commit> && git push origin
-v<upstream>-skid.<n>`.
+merge commit stays upstream's. Push the branch as a Radicle patch
+(`git push rad HEAD:refs/patches -o patch.message='chore(upstream): merge CLIProxyAPI v<upstream>'`).
+Radicle CI runs `ci.sh` inside an Ember microVM (`golang:1.26.10-bookworm`),
+building all packages and running skid's test suite:
+
+- `go build ./...`
+- `go test -count=1 -skip '^TestServerResponsesWebsocketReauthorizesEachTurn$' ./sdk/cliproxy/... ./sdk/api/... ./internal/api/... ./internal/config/... ./internal/setup/... ./internal/skidusers/... ./internal/opencodego/...`
+- `go test -count=1 -run OpenCodeGo ./internal/runtime/executor/`
+
+Once Radicle CI passes and the patch merges to Radicle `main` with `--no-ff`,
+tag the commit you deploy and push that tag to Radicle so the mirror carries it
+to GitHub and deployments pinned to it can still fetch it:
+`git tag v<upstream>-skid.<n> <commit> && git push rad v<upstream>-skid.<n>`.
 
 Known upstream failure: `TestServerResponsesWebsocketReauthorizesEachTurn` in
-`internal/api` fails on unmodified v8.0.67 too (its temp directory is still
-being written when cleanup runs), so it does not block a sync. Outside the
-test set above, some `internal/runtime/executor` and `internal/pluginhost`
-upstream tests failed now and then on the v8.1.4 merge when the whole package
-ran under load, and passed 20 runs out of 20 on their own, on the merge and on
-unmodified v8.1.4: `TestAntigravityManagerExecuteAndStream_ToppedUpCreditsRecoverDuringQuotaCooldown`,
-`TestAntigravityThinkingGroupsReviewGenericFeedback`,
-`TestHomeExecutorDispatchLifecycleRejections` and
-`TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure`
-(the last one fails the same way on unmodified v8.1.4). skid's code does not
-reach them. Rerun the package before treating one as a regression. The three
-executor tests that failed on v8.1.3 pass since v8.1.4. On the v8.1.7 merge
-the whole `go test ./...` passed in one run, these tests included. Daniel's
-server has no Go toolchain, so the sync task runs the tests in the
-`golang:1.26-bookworm` image.
+`internal/api` fails on unmodified upstream too (its temp directory is still
+being written when cleanup runs), so `ci.sh` skips it.
 
-GitHub Actions are enabled on this repository for two workflows only:
-`upstream-sync` (below) and `setup-ps1-windows` (`.github/workflows/setup-ps1-windows.yml`). The
-second workflow runs the served `/setup.ps1` on Windows PowerShell 5.1 and
-PowerShell 7 against stub CLIs, a mock skid and fake keys
-(`internal/setup/setup_powershell_test.go`), the setup scripts against real
-CLIs, and user quota, API and setup tests on Linux. Upstream's six workflows are disabled one by one (`gh workflow
-disable <name>`). They publish Docker Hub images and releases on tag pushes,
-and two rewrite pull requests (retarget to `dev`, close on `AGENTS.md`
-changes), so never push upstream tags here and never enable one of them. After
-a merge from upstream, check that a workflow it adds or renames is disabled;
-`upstream-sync` also disables any other active workflow on every run.
+GitHub Actions is enabled on the GitHub mirror for `setup-ps1-windows`
+(`.github/workflows/setup-ps1-windows.yml`) only, so mirrored `main` pushes
+still exercise `/setup.ps1` on Windows PowerShell 5.1 and PowerShell 7 against
+stub CLIs, real CLIs, and a mock skid. Upstream's workflows stay disabled
+(`gh workflow disable <name>`) so tag pushes never publish Docker Hub images or
+GitHub releases, and PR bots never fire. After merging upstream, verify that no
+new or renamed upstream workflow became active on `danielphan2003/skid`.
 
 ### Daily sync
 
-`upstream-sync` (`.github/workflows/upstream-sync.yml`) runs every morning
-at 07:17 in Ho Chi Minh City, and on demand (`gh workflow run upstream-sync
-[-f tag=v<upstream>]`). It merges upstream's latest release into
-`sync/upstream-v<upstream>`, runs the build and the tests above, and opens a
-pull request labelled `upstream-sync`, closing any older sync still open. When
-the merge conflicts, or changes upstream's workflow files (the Actions token
-may not push those), it opens an issue with that label instead. It does
-nothing when `main` already has the release or the release already has a pull
-request or issue. The tag is fetched into `refs/upstream/`, never into
-`refs/tags/`.
-
-At 08:30 a scheduled T3 task on Daniel's server takes the open sync over: it
-merges an issue's release by hand, reviews the merge with the council,
-merges the pull request with a merge commit, tags it, then builds, rolls out
-and pins the image through the factory repository (its `docs/cliproxyapi.md`,
-"Update").
+Daily upstream sync is driven from `factory` on `supercomputer`:
+`factory-skid-update-check.timer` runs `bootstrap/update-check.py skid` every
+morning at 07:30, comparing skid's latest merged upstream version against
+`router-for-me/CLIProxyAPI` releases. When a newer stable release exists, it
+posts a signed localhost webhook to the `skid-upstream-sync` T3 Code workflow,
+which merges the upstream release tag into a worktree off `rad/main`, pushes a
+Radicle patch, waits for Radicle CI (`ci.sh`), runs a council review, merges
+`--no-ff` to Radicle `main`, checks the GitHub Actions allowlist, tags
+`v<upstream>-skid.<n>` on Radicle, and builds and rolls out the updated binary
+on `supercomputer` (`docs/cliproxyapi.md`, "Update").
