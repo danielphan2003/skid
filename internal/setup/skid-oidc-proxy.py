@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "skid"
@@ -73,36 +74,49 @@ def discover(upstream: str) -> dict[str, str]:
     }
 
 
+def _write_private(path: Path, text: str) -> None:
+    tmp = path.with_suffix(".tmp")
+    if os.name == "nt":
+        tmp.write_text(text, encoding="utf-8")
+    else:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+    os.replace(tmp, path)
+
+
 def save_tokens(data: dict) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(CONFIG_DIR, 0o700)
-    tmp = TOKEN_FILE.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, TOKEN_FILE)
+    if os.name != "nt":
+        os.chmod(CONFIG_DIR, 0o700)
+    _write_private(TOKEN_FILE, json.dumps(data, indent=2) + "\n")
     if data.get("access_token"):
-        atmp = ACCESS_TOKEN_FILE.with_suffix(".tmp")
-        afd = os.open(atmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(afd, "w", encoding="utf-8") as f:
-            f.write(data["access_token"] + "\n")
-        os.replace(atmp, ACCESS_TOKEN_FILE)
+        _write_private(ACCESS_TOKEN_FILE, data["access_token"] + "\n")
 
 
 def load_tokens() -> dict:
     if not TOKEN_FILE.exists():
-        raise RuntimeError(f"not signed in ({TOKEN_FILE} not found); run 'skid-oidc-proxy login'")
+        raise RuntimeError(f"not signed in ({TOKEN_FILE} not found); run 'skid-auth login'")
     return json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
 
 
 def open_browser(url: str) -> None:
+    if os.name == "nt":
+        try:
+            webbrowser.open(url)
+            return
+        except Exception:
+            return
     for cmd in (["xdg-open", url], ["open", url]):
         try:
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
         except OSError:
             continue
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
 
 
 def cmd_login(upstream: str) -> None:

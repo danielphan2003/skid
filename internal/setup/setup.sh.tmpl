@@ -165,10 +165,16 @@ mkdir -p "$opencode_dir/plugins/skid"
 cat >"$opencode_dir/plugins/skid/index.ts.tmp" <<'SKID_PLUGIN_EOF'
 <% .Plugin %>SKID_PLUGIN_EOF
 mv "$opencode_dir/plugins/skid/index.ts.tmp" "$opencode_dir/plugins/skid/index.ts"
+if (( oidc_mode == 1 )); then
+  mkdir -p "$opencode_dir/plugins/skid-oidc"
+  cat >"$opencode_dir/plugins/skid-oidc/index.ts.tmp" <<'SKID_OIDC_PLUGIN_EOF'
+<% .OIDCPluginTS %>SKID_OIDC_PLUGIN_EOF
+  mv "$opencode_dir/plugins/skid-oidc/index.ts.tmp" "$opencode_dir/plugins/skid-oidc/index.ts"
+fi
 backup "$opencode_dir/opencode.json"
-python3 -I - "$opencode_dir/opencode.json" "$url/v1" "$keyfile" <<'PY'
+python3 -I - "$opencode_dir/opencode.json" "$url/v1" "$keyfile" "$oidc_mode" <<'PY'
 import json, os, sys
-path, url, keyfile = sys.argv[1:4]
+path, url, keyfile, oidc_mode = sys.argv[1:5]
 s = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) > 0 else {}
 s.setdefault("$schema", "https://opencode.ai/config.json")
 # Providers that earlier setups pointed at skid: the plugin replaces them.
@@ -179,8 +185,11 @@ if "provider" in s and not providers:
     del s["provider"]
 entry = {"package": "./plugins/skid", "options": {
     "baseURL": url, "apiKey": "{file:" + keyfile + "}", "providerID": "skid", "name": "skid"}}
-plugins = [p for p in s.get("plugins", []) if not (isinstance(p, dict) and p.get("package") == "./plugins/skid")]
-s["plugins"] = plugins + [entry]
+plugins = [p for p in s.get("plugins", []) if not (isinstance(p, dict) and p.get("package") in ("./plugins/skid", "./plugins/skid-oidc"))]
+new_plugins = [entry]
+if oidc_mode == "1":
+    new_plugins.append({"package": "./plugins/skid-oidc"})
+s["plugins"] = plugins + new_plugins
 with open(path + ".tmp", "w") as f:
     json.dump(s, f, indent=2)
     f.write("\n")

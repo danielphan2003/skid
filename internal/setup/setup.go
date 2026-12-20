@@ -36,6 +36,12 @@ var plugin string
 //go:embed skid-oidc-proxy.py
 var oidcProxy string
 
+//go:embed skid-auth.ps1
+var oidcAuthPS1 string
+
+//go:embed skid-oidc.ts
+var oidcPluginTS string
+
 //go:embed setup.sh.tmpl
 var bashTemplate string
 
@@ -52,6 +58,8 @@ type scriptData struct {
 	Plugin       string
 	PluginCommit string
 	OIDCProxy    string
+	OIDCAuthPS1  string
+	OIDCPluginTS string
 }
 
 // Register adds the two script routes. They need no client key: the scripts
@@ -67,7 +75,14 @@ func Register(engine *gin.Engine) {
 
 func serve(c *gin.Context, script *template.Template) {
 	var out bytes.Buffer
-	data := scriptData{URLs: urls(c.Request), Plugin: plugin, PluginCommit: PluginCommit, OIDCProxy: oidcProxy}
+	data := scriptData{
+		URLs:         urls(c.Request),
+		Plugin:       plugin,
+		PluginCommit: PluginCommit,
+		OIDCProxy:    oidcProxy,
+		OIDCAuthPS1:  oidcAuthPS1,
+		OIDCPluginTS: oidcPluginTS,
+	}
 	if errRender := script.Execute(&out, data); errRender != nil {
 		log.WithError(errRender).Error("setup: render script")
 		c.String(http.StatusInternalServerError, "setup script unavailable\n")
