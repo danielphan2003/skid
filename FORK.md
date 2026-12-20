@@ -288,9 +288,7 @@ API differs). On top of that:
   (`https://cli-chat-proxy.grok.com/v1/billing`) is answered from Go's usage
   endpoint with that window in Grok's shape; T3 labels the 5-hour one
   "Subscription". Such an account answers nothing else. The management key's
-  own `GET /v0/management/auth-files` list never carries them, and a user with
-  `hide_opencode_go_windows` gets none either (their client reads Go from its
-  own quota source). T3 under the management key reads Go from factory's HTTP
+  own `GET /v0/management/auth-files` list never carries them. T3 under the management key reads Go from factory's HTTP
   quota source (`hosts/supercomputer/install/.local/bin/t3-quota`), which needs
   the plain `opencode-go` entries. Unset the variable once T3 reads
   `opencode-go` from a hub, or skid's users lose Go's windows.

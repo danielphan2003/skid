@@ -63,6 +63,7 @@ func (s *Server) setupRoutes() {
 	// skid: users and their keys (internal/skidusers, FORK.md).
 	skidusers.Init(s.configFilePath)
 	skidusers.RegisterRoutes(s.engine)
+	s.engine.GET("/quota", s.mgmt.UserQuota)
 	openaiHandlers := openai.NewOpenAIAPIHandler(s.handlers)
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)

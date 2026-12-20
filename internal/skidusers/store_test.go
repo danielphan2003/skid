@@ -81,33 +81,6 @@ func TestKeysAreStoredHashedAndLookUp(t *testing.T) {
 	}
 }
 
-func TestHideOpenCodeGoWindowsPersistsAndReachesTheGrant(t *testing.T) {
-	s := newStore(t)
-	u := mustUser(t, s, "a@example.com")
-	_, secret, err := s.CreateKey(u.ID, KeyPatch{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	grant, ok, _ := s.Lookup(secret)
-	if !ok || grant.HideOpenCodeGoWindows {
-		t.Fatalf("fresh grant hides Go's windows: %+v", grant)
-	}
-	if _, err := s.UpdateUser(u.ID, UserPatch{HideOpenCodeGoWindows: ptr(true)}); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(s.dir, usersFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"hide_opencode_go_windows": true`) {
-		t.Fatalf("skid-users.json does not record the flag: %s", raw)
-	}
-	grant, ok, _ = s.Lookup(secret)
-	if !ok || !grant.HideOpenCodeGoWindows {
-		t.Fatalf("grant after the update = %+v, want the flag", grant)
-	}
-}
-
 func TestDisabledAndDeletedKeysAreRefused(t *testing.T) {
 	s := newStore(t)
 	u := mustUser(t, s, "a@example.com")

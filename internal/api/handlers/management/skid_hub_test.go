@@ -350,19 +350,4 @@ func TestHubListsOpenCodeGoWindowsForKeysThatMayUseGo(t *testing.T) {
 	if n := goWindows(geminiOnly); n != 0 {
 		t.Fatalf("a Gemini-only key sees %d Go windows", n)
 	}
-
-	hide := true
-	if _, err := store.UpdateUser(u.ID, skidusers.UserPatch{HideOpenCodeGoWindows: &hide}); err != nil {
-		t.Fatal(err)
-	}
-	if n := goWindows(unscoped); n != 0 {
-		t.Fatalf("a user hiding Go's windows sees %d, want 0", n)
-	}
-	providers := map[string]int{}
-	for _, f := range hubFiles(t, router, unscoped) {
-		providers[f["provider"].(string)]++
-	}
-	if providers["claude"] != 1 || providers["antigravity"] != 0 {
-		t.Fatalf("hiding Go's windows changed the other accounts: %v", providers)
-	}
 }
