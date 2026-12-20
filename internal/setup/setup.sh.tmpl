@@ -32,13 +32,13 @@ done
 ((${#missing[@]} == 0)) || die "missing: ${missing[*]}. Install them, then run this again."
 ((${#urls[@]} > 0)) || die "this skid has no URL to configure (SKID_SETUP_URLS)."
 
-# 2. Auth mode: OIDC local proxy (when SKID_AUTH_MODE=oidc, or when the server
-# enables OIDC CLI login and no static key is provided) vs static client key.
+# 2. Auth mode: default to OIDC when the server enables OIDC CLI login (unless
+# SKID_API_KEY is set or SKID_AUTH_MODE=key).
 oidc_mode=0
 oidc_upstream=
 oidc_port=${SKID_OIDC_PROXY_PORT:-8318}
 key=${SKID_API_KEY:-}
-if [[ ${SKID_AUTH_MODE:-} == "oidc" ]] || { [[ -z $key && ! -s $keyfile && ! -s $config/factory/skid.key ]]; }; then
+if [[ ${SKID_AUTH_MODE:-} == "oidc" ]] || { [[ ${SKID_AUTH_MODE:-} != "key" && -z $key ]]; }; then
   for candidate in "${urls[@]}"; do
     oidc_cfg=$(curl -fsS --connect-timeout 5 --max-time 10 "$candidate/v1/skid/auth/oidc/config" 2>/dev/null || true)
     if [[ -n $oidc_cfg ]] && python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("cli_enabled") else 1)' "$oidc_cfg" 2>/dev/null; then

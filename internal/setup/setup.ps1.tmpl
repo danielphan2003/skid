@@ -39,13 +39,12 @@ $missing = @('claude', 'codex', 'opencode') | Where-Object { -not (Get-Command $
 if ($missing) { Fail "missing: $($missing -join ' '). Install them, then run this again." }
 if (-not $urls) { Fail 'this skid has no URL to configure (SKID_SETUP_URLS).' }
 
-# 2. Auth mode: OIDC credential helper (when $env:SKID_AUTH_MODE -eq 'oidc',
-# or when the server enables OIDC CLI login and no static key is provided) vs
-# static client key.
+# 2. Auth mode: default to OIDC when the server enables OIDC CLI login (unless
+# $env:SKID_API_KEY is set or $env:SKID_AUTH_MODE -eq 'key').
 $oidcMode = $false
 $oidcAuthScript = Join-Path $configDir 'skid\skid-auth.ps1'
 $key = $env:SKID_API_KEY
-if ($env:SKID_AUTH_MODE -eq 'oidc' -or (-not $key -and -not (Test-Path -LiteralPath $keyFile))) {
+if ($env:SKID_AUTH_MODE -eq 'oidc' -or ($env:SKID_AUTH_MODE -ne 'key' -and -not $key)) {
   foreach ($candidate in $urls) {
     try {
       $oidcCfg = Invoke-RestMethod -TimeoutSec 10 -Uri "$candidate/v1/skid/auth/oidc/config"
