@@ -165,16 +165,16 @@ func TestUserQuotaIncludesScopedSubscriptions(t *testing.T) {
 		t.Fatalf("quota response leaked private email: %s", body)
 	}
 	if ojson.GetBytes(rr.Body.Bytes(), "accounts.#").Int() != 4 {
-		t.Fatalf("want 4 accounts (skid token limits + Claude + Codex + OpenCode Go), got: %s", body)
+		t.Fatalf("want 4 accounts (Token usage + Claude + Codex + OpenCode Go), got: %s", body)
 	}
-	for i, wantLabel := range []string{"skid token limits", "Claude", "Codex", "OpenCode Go"} {
+	for i, wantLabel := range []string{"Token usage", "Claude", "Codex", "OpenCode Go"} {
 		got := ojson.GetBytes(rr.Body.Bytes(), "accounts."+string(rune('0'+i))+".label").String()
 		if got != wantLabel {
 			t.Errorf("accounts[%d].label = %q, want %q (body=%s)", i, got, wantLabel, body)
 		}
 	}
 
-	// Second call for scoped user reuses cache and returns only skid token limits + OpenCode Go.
+	// Second call for scoped user reuses cache and returns only Token usage + OpenCode Go.
 	rr2 := hubDo(router, http.MethodGet, "/quota", secret2, "")
 	if rr2.Code != http.StatusOK {
 		t.Fatalf("scoped user status = %d: %s", rr2.Code, rr2.Body.String())
@@ -290,7 +290,7 @@ EOF
 		t.Fatalf("quota response leaked email: %s", body)
 	}
 	if ojson.GetBytes(rr.Body.Bytes(), "accounts.#").Int() != 2 {
-		t.Fatalf("want 2 accounts (skid token limits + Antigravity), got: %s", body)
+		t.Fatalf("want 2 accounts (Token usage + Antigravity), got: %s", body)
 	}
 	if got := ojson.GetBytes(rr.Body.Bytes(), "accounts.1.label").String(); got != "Antigravity" {
 		t.Errorf("accounts[1].label = %q, want Antigravity", got)

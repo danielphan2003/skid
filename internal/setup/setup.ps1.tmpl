@@ -346,7 +346,7 @@ if ($t3Installed) {
     if (-not $quotaSource) {
       $id = 'skid-quota'
       while ($sources.PSObject.Properties[$id]) { $id += '-2' }
-      Set-Property $sources $id ([pscustomobject][ordered]@{ kind = 'http'; label = 'skid token limits'; url = $quotaUrl; managementKey = $key; enabled = $true })
+      Set-Property $sources $id ([pscustomobject][ordered]@{ kind = 'http'; label = 'skid'; url = $quotaUrl; managementKey = $key; enabled = $true })
     } else {
       $p = $quotaSource[0]
       if ($p.Value.url -ne $quotaUrl) { Set-Property $p.Value 'url' $quotaUrl }
