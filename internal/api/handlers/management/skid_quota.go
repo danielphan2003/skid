@@ -1,6 +1,7 @@
 package management
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,9 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -21,7 +25,11 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-const quotaUpstreamTimeout = 6 * time.Second
+const (
+	quotaUpstreamTimeout    = 6 * time.Second
+	quotaAntigravityTimeout = 15 * time.Second
+	quotaAntigravityMaxOut  = 256 * 1024
+)
 
 type quotaWindow struct {
 	ID          string  `json:"id"`
@@ -126,10 +134,12 @@ func quotaProviderOrder(provider string) int {
 		return 0
 	case "codex":
 		return 1
-	case "xai":
+	case "antigravity":
 		return 2
-	case opencodego.ProviderKey:
+	case "xai":
 		return 3
+	case opencodego.ProviderKey:
+		return 4
 	default:
 		return 99
 	}
@@ -142,6 +152,8 @@ func quotaProviderLabel(provider string, ordinal int) string {
 		base = "Claude"
 	case "codex":
 		base = "Codex"
+	case "antigravity":
+		base = "Antigravity"
 	case "xai":
 		base = "Grok"
 	case opencodego.ProviderKey:
@@ -151,6 +163,10 @@ func quotaProviderLabel(provider string, ordinal int) string {
 		return base
 	}
 	return fmt.Sprintf("%s %d", base, ordinal)
+}
+
+func antigravityUsageBinary() string {
+	return strings.TrimSpace(os.Getenv("SKID_AGY_BIN"))
 }
 
 // quotaSubID returns a stable account ID that never exposes account emails or
@@ -166,6 +182,7 @@ func (h *Handler) subscriptionQuotaAccounts(grant skidusers.Grant) []quotaAccoun
 	}
 	scopes := h.hubScopes(grant)
 	goAllowed := skidusers.ProviderAllowed(opencodego.ProviderKey, scopes...)
+	antigravityAllowed := antigravityUsageBinary() != "" && skidusers.ProviderAllowed("antigravity", scopes...)
 
 	var targets []quotaSubTarget
 	for _, auth := range h.authManager.List() {
@@ -175,6 +192,12 @@ func (h *Handler) subscriptionQuotaAccounts(grant skidusers.Grant) []quotaAccoun
 		if opencodego.IsProvider(auth.Provider) {
 			if goAllowed {
 				targets = append(targets, quotaSubTarget{provider: opencodego.ProviderKey, auth: auth})
+			}
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
+			if antigravityAllowed && auth.AuthKind() != coreauth.AuthKindAPIKey {
+				targets = append(targets, quotaSubTarget{provider: "antigravity", auth: auth})
 			}
 			continue
 		}
@@ -230,6 +253,8 @@ func (h *Handler) fetchSubscriptionQuotaWindows(provider string, auth *coreauth.
 	switch provider {
 	case opencodego.ProviderKey:
 		return h.fetchOpenCodeGoQuotaWindows(auth)
+	case "antigravity":
+		return h.fetchAntigravityQuotaWindows(auth)
 	case "claude":
 		body, err := h.fetchCachedHubUsage(provider, auth, "https://api.anthropic.com/api/oauth/usage")
 		if err != nil {
@@ -328,6 +353,230 @@ func (h *Handler) fetchOpenCodeGoQuotaWindows(auth *coreauth.Auth) ([]quotaWindo
 		return nil, errDo
 	}
 	return result.([]quotaWindow), nil
+}
+
+func (h *Handler) fetchAntigravityQuotaWindows(auth *coreauth.Auth) ([]quotaWindow, error) {
+	bin := antigravityUsageBinary()
+	if bin == "" {
+		return nil, nil
+	}
+	cacheKey := auth.ID + "\x00EXEC\x00antigravity/usage"
+	if status, cached, ok := hubCacheGet(cacheKey); ok && status == http.StatusOK {
+		var windows []quotaWindow
+		if err := json.Unmarshal([]byte(cached), &windows); err == nil {
+			return windows, nil
+		}
+	}
+	result, errDo, _ := hubFlight.Do(cacheKey, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), quotaAntigravityTimeout)
+		defer cancel()
+		token, errToken := h.resolveTokenForAuth(ctx, auth, "")
+		if errToken != nil || strings.TrimSpace(token) == "" {
+			return nil, fmt.Errorf("antigravity account token unavailable")
+		}
+		stdout, err := runAntigravityUsageCLI(ctx, bin, token)
+		if err != nil {
+			return nil, err
+		}
+		windows := parseAntigravityQuotaWindows(stdout)
+		if len(windows) == 0 {
+			return nil, fmt.Errorf("antigravity usage returned no windows")
+		}
+		if raw, err := json.Marshal(windows); err == nil {
+			hubCachePut(cacheKey, http.StatusOK, string(raw))
+		}
+		return windows, nil
+	})
+	if errDo != nil {
+		return nil, errDo
+	}
+	return result.([]quotaWindow), nil
+}
+
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	remaining := b.limit - b.buf.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			b.buf.Write(p[:remaining])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func runAntigravityUsageCLI(ctx context.Context, bin, accessToken string) (string, error) {
+	tmpDir, err := os.MkdirTemp("", "skid-agy-usage-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cliDir := filepath.Join(tmpDir, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cliDir, 0o700); err != nil {
+		return "", err
+	}
+	stored := struct {
+		Token struct {
+			AccessToken string `json:"access_token"`
+			TokenType   string `json:"token_type"`
+			Expiry      string `json:"expiry"`
+		} `json:"token"`
+		AuthMethod string `json:"auth_method"`
+	}{
+		AuthMethod: "consumer",
+	}
+	stored.Token.AccessToken = accessToken
+	stored.Token.TokenType = "Bearer"
+	// Keep the token valid for the duration of this one-shot read so agy never
+	// tries to refresh or mutate skid's OAuth credentials.
+	stored.Token.Expiry = time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339)
+	payload, err := json.Marshal(stored)
+	if err != nil {
+		return "", err
+	}
+	tokenPath := filepath.Join(cliDir, "antigravity-oauth-token")
+	if err := os.WriteFile(tokenPath, payload, 0o600); err != nil {
+		return "", err
+	}
+
+	logFile := filepath.Join(tmpDir, "usage.log")
+	cmd := exec.CommandContext(ctx, bin, "--log-file", logFile, "usage", "--json")
+	cmd.Dir = tmpDir
+	env := []string{
+		"HOME=" + tmpDir,
+		"USERPROFILE=" + tmpDir,
+		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
+		"AGY_ACP_FORCE_FILE_STORAGE=1",
+		"AGY_CLI_DISABLE_AUTO_UPDATE=true",
+		"SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0",
+	}
+	for _, key := range []string{"PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "TZ"} {
+		if val := os.Getenv(key); val != "" {
+			env = append(env, key+"="+val)
+		}
+	}
+	cmd.Env = env
+	var stdout, stderr limitedBuffer
+	stdout.limit = quotaAntigravityMaxOut
+	stderr.limit = 16 * 1024
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.buf.String())
+		if msg != "" {
+			return "", fmt.Errorf("agy usage failed: %w (%s)", err, msg)
+		}
+		return "", fmt.Errorf("agy usage failed: %w", err)
+	}
+	return stdout.buf.String(), nil
+}
+
+func parseAntigravityQuotaWindows(body string) []quotaWindow {
+	var raw struct {
+		Status  string `json:"status"`
+		Command struct {
+			Name string `json:"name"`
+			Data struct {
+				Groups []struct {
+					Name    string `json:"name"`
+					Buckets []struct {
+						ID                string   `json:"id"`
+						Name              string   `json:"name"`
+						Window            string   `json:"window"`
+						RemainingFraction *float64 `json:"remaining_fraction"`
+						ResetTime         string   `json:"reset_time"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &raw); err != nil {
+		return nil
+	}
+	if raw.Status != "SUCCESS" || raw.Command.Name != "usage" {
+		return nil
+	}
+	var windows []quotaWindow
+	for _, group := range raw.Command.Data.Groups {
+		groupName := strings.TrimSpace(group.Name)
+		lower := strings.ToLower(groupName)
+		if lower == "gemini models" {
+			groupName = "Gemini"
+		} else if lower == "claude and gpt models" {
+			groupName = "Claude and GPT"
+		}
+		groupWindows := make([]quotaWindow, 0, len(group.Buckets))
+		for _, bucket := range group.Buckets {
+			if bucket.RemainingFraction == nil || math.IsNaN(*bucket.RemainingFraction) || math.IsInf(*bucket.RemainingFraction, 0) {
+				continue
+			}
+			family := groupName
+			if family == "" {
+				switch {
+				case strings.HasPrefix(bucket.ID, "gemini-"):
+					family = "Gemini"
+				case strings.HasPrefix(bucket.ID, "3p-"):
+					family = "Claude and GPT"
+				default:
+					family = "Antigravity"
+				}
+			}
+			kind, baseLabel := "other", ""
+			switch bucket.Window {
+			case "5h":
+				kind, baseLabel = "session", "Session"
+			case "weekly":
+				kind, baseLabel = "weekly", "Weekly"
+			}
+			label := baseLabel
+			if baseLabel == "" || !strings.EqualFold(family, "gemini") {
+				suffix := kind
+				if baseLabel == "" {
+					if trimmed := strings.TrimSpace(bucket.Name); trimmed != "" {
+						suffix = trimmed
+					} else {
+						suffix = "quota"
+					}
+				}
+				label = family + " " + suffix
+			}
+			resetsAt := ""
+			if s := strings.TrimSpace(bucket.ResetTime); s != "" {
+				if t, err := time.Parse(time.RFC3339Nano, s); err == nil && t.Unix() > 0 {
+					resetsAt = t.UTC().Format(time.RFC3339)
+				}
+			}
+			groupWindows = append(groupWindows, quotaWindow{
+				ID:          bucket.ID,
+				Kind:        kind,
+				Label:       label,
+				UsedPercent: clampQuotaPercent((1 - *bucket.RemainingFraction) * 100),
+				ResetsAt:    resetsAt,
+			})
+		}
+		sort.SliceStable(groupWindows, func(i, j int) bool {
+			return antigravityWindowOrder(groupWindows[i].Kind) < antigravityWindowOrder(groupWindows[j].Kind)
+		})
+		windows = append(windows, groupWindows...)
+	}
+	return windows
+}
+
+func antigravityWindowOrder(kind string) int {
+	switch kind {
+	case "session":
+		return 0
+	case "weekly":
+		return 1
+	default:
+		return 2
+	}
 }
 
 func openCodeGoQuotaWindows(usage opencodego.Usage) []quotaWindow {
