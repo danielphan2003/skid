@@ -118,7 +118,7 @@ func buildUserTokenQuotaAccount(store *skidusers.Store, grant skidusers.Grant) q
 	}
 	return quotaAccount{
 		ID:      grant.KeyID,
-		Label:   "skid token limits",
+		Label:   "Token usage",
 		Windows: windows,
 	}
 }
