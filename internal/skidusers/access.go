@@ -112,6 +112,7 @@ var userRoutes = map[string][]string{
 	http.MethodGet: {
 		"/quota", "/v1/models", "/v1/models/*", "/v1/responses", "/backend-api/codex/responses",
 		"/v1beta/models", "/v1beta/models/*",
+		"/coding-agent/v1/models", "/coding-agent/v1/credits",
 	},
 	http.MethodPost: {
 		"/v1/chat/completions", "/v1/completions", "/v1/images/generations", "/v1/images/edits",
@@ -119,6 +120,7 @@ var userRoutes = map[string][]string{
 		"/v1/responses", "/v1/responses/compact",
 		"/backend-api/codex/responses", "/backend-api/codex/responses/compact",
 		"/v1beta/models/*", "/v1beta/interactions",
+		"/v4/ai/language-model",
 	},
 }
 

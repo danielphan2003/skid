@@ -377,7 +377,7 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                     self.wfile.write(err)
                     return
 
-                if resp.status == 401 and attempt == 0:
+                if resp.status == 401 and attempt == 0 and getattr(tokens, "refreshable", True):
                     resp.read()
                     conn.close()
                     continue
@@ -456,6 +456,23 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
     return ProxyHandler
 
 
+class StaticKeyManager:
+    """Reads a static skid client key from disk for loopback proxy mode."""
+
+    refreshable = False
+
+    def __init__(self, key_file: str, upstream: str) -> None:
+        self.key_file = Path(key_file)
+        self.upstream = upstream
+
+    def get_token(self, force_refresh: bool = False) -> tuple[str, str]:
+        del force_refresh
+        key = self.key_file.read_text(encoding="utf-8").strip()
+        if not key:
+            raise RuntimeError(f"empty key file: {self.key_file}")
+        return key, self.upstream
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="skid-oidc-proxy")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -467,6 +484,7 @@ def main() -> int:
 
     p_serve = sub.add_parser("serve", help="Run the local OIDC-authenticating reverse proxy")
     p_serve.add_argument("--upstream", default=None, help="Override upstream skid URL")
+    p_serve.add_argument("--key-file", default=None, help="Forward requests with a static bearer key file instead of OIDC")
     p_serve.add_argument("--listen", default="127.0.0.1:8318", help="Listen host:port (default 127.0.0.1:8318)")
 
     args = parser.parse_args()
@@ -479,7 +497,14 @@ def main() -> int:
         return 0
     if args.cmd == "serve":
         host, port_str = args.listen.rsplit(":", 1)
-        server = http.server.ThreadingHTTPServer((host, int(port_str)), make_handler(TokenManager(), args.upstream))
+        if args.key_file:
+            if not args.upstream:
+                print("skid-oidc-proxy: --upstream is required with --key-file", file=sys.stderr)
+                return 2
+            mgr = StaticKeyManager(args.key_file, args.upstream)
+        else:
+            mgr = TokenManager()
+        server = http.server.ThreadingHTTPServer((host, int(port_str)), make_handler(mgr, args.upstream))
         print(f"skid-oidc-proxy: listening on http://{host}:{port_str}", file=sys.stderr)
         server.serve_forever()
         return 0
