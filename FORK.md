@@ -167,6 +167,15 @@ websockets for Codex.
   limit the effort; `oauth-excluded-models` is what keeps a variant out.
   Upstream code touched: one fallback in `getRequestDetailsWithOptions`
   (`handlers_routing.go`).
+- Hide bare Gemini family IDs in `GET /v1beta/models` for `agy_acp` and
+  `antigravity/cli` user agents (`sdk/api/handlers/gemini/agy_model_filter.go`).
+  Antigravity's ACP runtime (1.6.4) drops its native `thought_level` picker
+  globally and falls back to unstable `MODEL_PLACEHOLDER_M3xx` slots whenever a
+  bare `gemini-*` family ID appears alongside its effort-suffixed variants. The
+  filter hides those bare IDs only when at least one allowed `-minimal`, `-low`,
+  `-medium`, `-high`, `-xhigh`, or `-max` sibling is listed, leaving non-`agy`
+  clients and `POST` routing untouched. Upstream code touched: one call in
+  `GeminiModels` (`sdk/api/handlers/gemini/gemini_handlers.go`).
 
 - Users with their own keys (`internal/skidusers/`, see
   [docs/skid-users.md](docs/skid-users.md)). The admin creates users by email;

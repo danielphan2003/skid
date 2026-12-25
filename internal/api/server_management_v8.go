@@ -32,6 +32,8 @@ func (s *Server) registerManagementV8Routes() {
 
 	// skid: admin routes for users and their keys (internal/skidusers, FORK.md).
 	skidusers.RegisterAdminRoutes(v8, s.mgmt)
+	// skid: Vercel OAuth device-flow login for fx (internal/vercel).
+	s.vercelService().RegisterAdminRoutes(v8)
 	v8.GET("/server/server-id", s.mgmt.GetServerID)
 	v8.GET("/server/latest-version", s.mgmt.GetLatestVersion)
 	v8.POST("/requests/api-call", s.mgmt.APICall)
