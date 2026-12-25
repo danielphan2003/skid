@@ -160,37 +160,82 @@ function Invoke-Login([string]$BaseUrl) {
   [Console]::Error.WriteLine("skid-auth: signed in and saved tokens to $tokenFile")
 }
 
+function Get-TokenMutexName([string]$Path) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $norm = ([IO.Path]::GetFullPath($Path)).ToLowerInvariant()
+    $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($norm))
+    $hex = -join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })
+    return "Local\skid-oidc-token-$hex"
+  } finally { $sha.Dispose() }
+}
+
+function Invoke-WithTokenLock([string]$Path, [scriptblock]$Action) {
+  $mutex = New-Object System.Threading.Mutex ($false, (Get-TokenMutexName $Path))
+  $acquired = $false
+  try {
+    try {
+      $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds(30))
+    } catch [System.Threading.AbandonedMutexException] {
+      $acquired = $true
+    }
+    if (-not $acquired) {
+      throw 'skid-auth: timed out waiting for token refresh lock'
+    }
+    return (& $Action)
+  } finally {
+    if ($acquired) {
+      try { $mutex.ReleaseMutex() } catch {}
+    }
+    $mutex.Dispose()
+  }
+}
+
 function Get-ValidToken([switch]$ForceRefresh, [string]$FailedToken = '') {
-  if (-not (Test-Path -LiteralPath $tokenFile)) {
-    throw "skid-auth: not signed in ($tokenFile not found); run 'skid-auth.ps1 login'"
-  }
-  $data = [IO.File]::ReadAllText($tokenFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
-  $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  if (-not $ForceRefresh -and $data.access_token -and $now -lt ([int64]$data.expires_at - 60)) {
-    return $data
-  }
-  if ($ForceRefresh -and $FailedToken -and $data.access_token -and [string]$data.access_token -cne $FailedToken) {
-    return $data
-  }
-  if (-not $data.refresh_token) {
-    if (-not $ForceRefresh -and $data.access_token -and $now -lt [int64]$data.expires_at) {
+  return (Invoke-WithTokenLock $tokenFile {
+    if (-not (Test-Path -LiteralPath $tokenFile)) {
+      throw "skid-auth: not signed in ($tokenFile not found); run 'skid-auth.ps1 login'"
+    }
+    $data = [IO.File]::ReadAllText($tokenFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if (-not $ForceRefresh -and $data.access_token -and $now -lt ([int64]$data.expires_at - 60)) {
       return $data
     }
-    throw "skid-auth: access token expired and no refresh token available; run 'skid-auth.ps1 login'"
-  }
-  $tok = Invoke-RestMethod -Method Post -TimeoutSec 15 -Uri $data.token_endpoint -ContentType 'application/x-www-form-urlencoded' -Body @{
-    grant_type    = 'refresh_token'
-    client_id     = $data.client_id
-    refresh_token = $data.refresh_token
-  }
-  $expiresIn = if ($tok.PSObject.Properties['expires_in'] -and $tok.expires_in) { [int64]$tok.expires_in } else { 300 }
-  $data.access_token = [string]$tok.access_token
-  if ($tok.PSObject.Properties['refresh_token'] -and $tok.refresh_token) {
-    $data.refresh_token = [string]$tok.refresh_token
-  }
-  $data.expires_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + $expiresIn
-  Save-Tokens $data
-  return $data
+    if ($ForceRefresh -and $FailedToken -and $data.access_token -and [string]$data.access_token -cne $FailedToken) {
+      return $data
+    }
+    if (-not $data.refresh_token) {
+      if (-not $ForceRefresh -and $data.access_token -and $now -lt [int64]$data.expires_at) {
+        return $data
+      }
+      throw "skid-auth: access token expired and no refresh token available; run 'skid-auth.ps1 login'"
+    }
+    try {
+      $tok = Invoke-RestMethod -Method Post -TimeoutSec 15 -Uri $data.token_endpoint -ContentType 'application/x-www-form-urlencoded' -Body @{
+        grant_type    = 'refresh_token'
+        client_id     = $data.client_id
+        refresh_token = $data.refresh_token
+      }
+    } catch {
+      $status = 0
+      if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {
+        try { $status = [int]$_.Exception.Response.StatusCode } catch {}
+      }
+      if ($status -eq 400 -or $status -eq 401 -or $_.Exception.Message -match 'invalid_grant|revoked') {
+        $up = if ($data.PSObject.Properties['upstream'] -and $data.upstream) { [string]$data.upstream } else { '<skid-url>' }
+        throw "skid-auth: OIDC refresh token was rejected or revoked (HTTP $status); run 'skid-auth.ps1 login -Upstream $up'"
+      }
+      throw
+    }
+    $expiresIn = if ($tok.PSObject.Properties['expires_in'] -and $tok.expires_in) { [int64]$tok.expires_in } else { 300 }
+    $data.access_token = [string]$tok.access_token
+    if ($tok.PSObject.Properties['refresh_token'] -and $tok.refresh_token) {
+      $data.refresh_token = [string]$tok.refresh_token
+    }
+    $data.expires_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + $expiresIn
+    Save-Tokens $data
+    return $data
+  })
 }
 
 function Invoke-Token {
@@ -235,6 +280,8 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
     'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length'
   )
 
+  $tokenMutexName = Get-TokenMutexName $tokenFile
+
   # Share a synchronized state object and locks across a RunspacePool so
   # streaming responses never block /healthz, /quota, or /v1beta/models.
   $shared = [hashtable]::Synchronized(@{
@@ -250,7 +297,7 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
     HopByHop         = $hopByHop
     RespSkip         = $respSkip
     LogLock          = New-Object object
-    TokenLock        = New-Object object
+    TokenMutexName   = $tokenMutexName
   })
 
   $pool = [runspacefactory]::CreateRunspacePool(1, 32)
@@ -295,10 +342,17 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
     }
 
     function Get-WorkerValidToken([switch]$ForceRefresh, [string]$FailedToken = '') {
-      $locked = $false
+      $mutex = New-Object System.Threading.Mutex ($false, $State.TokenMutexName)
+      $acquired = $false
       try {
-        [System.Threading.Monitor]::Enter($State.TokenLock)
-        $locked = $true
+        try {
+          $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds(30))
+        } catch [System.Threading.AbandonedMutexException] {
+          $acquired = $true
+        }
+        if (-not $acquired) {
+          throw 'skid-auth: timed out waiting for token refresh lock'
+        }
         if (-not (Test-Path -LiteralPath $State.TokenFile)) {
           throw "skid-auth: not signed in ($($State.TokenFile) not found); run 'skid-auth.ps1 login'"
         }
@@ -316,10 +370,22 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
           }
           throw "skid-auth: access token expired and no refresh token available; run 'skid-auth.ps1 login'"
         }
-        $tok = Invoke-RestMethod -Method Post -TimeoutSec 15 -Uri $data.token_endpoint -ContentType 'application/x-www-form-urlencoded' -Body @{
-          grant_type    = 'refresh_token'
-          client_id     = $data.client_id
-          refresh_token = $data.refresh_token
+        try {
+          $tok = Invoke-RestMethod -Method Post -TimeoutSec 15 -Uri $data.token_endpoint -ContentType 'application/x-www-form-urlencoded' -Body @{
+            grant_type    = 'refresh_token'
+            client_id     = $data.client_id
+            refresh_token = $data.refresh_token
+          }
+        } catch {
+          $status = 0
+          if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {
+            try { $status = [int]$_.Exception.Response.StatusCode } catch {}
+          }
+          if ($status -eq 400 -or $status -eq 401 -or $_.Exception.Message -match 'invalid_grant|revoked') {
+            $up = if ($data.PSObject.Properties['upstream'] -and $data.upstream) { [string]$data.upstream } else { '<skid-url>' }
+            throw "skid-auth: OIDC refresh token was rejected or revoked (HTTP $status); run 'skid-auth.ps1 login -Upstream $up'"
+          }
+          throw
         }
         $expiresIn = if ($tok.PSObject.Properties['expires_in'] -and $tok.expires_in) { [int64]$tok.expires_in } else { 300 }
         $data.access_token = [string]$tok.access_token
@@ -333,7 +399,10 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
         }
         return $data
       } finally {
-        if ($locked) { [System.Threading.Monitor]::Exit($State.TokenLock) }
+        if ($acquired) {
+          try { $mutex.ReleaseMutex() } catch {}
+        }
+        $mutex.Dispose()
       }
     }
 
