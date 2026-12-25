@@ -80,6 +80,7 @@ func (h *GeminiAPIHandler) GeminiModels(c *gin.Context) {
 		}
 		normalizedModels = append(normalizedModels, normalizedModel)
 	}
+	normalizedModels = filterAgyBareEffortModels(c, normalizedModels, h.ModelAllowedForRequest)
 	h.WriteModelListResponse(c, h.HandlerType(), gin.H{
 		"models": normalizedModels,
 	})
