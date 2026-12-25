@@ -295,7 +295,40 @@ try {
   $machineReported = $true
   $shown = if ($machineKind) { "$machineLabel ($machineKind)" } else { $machineLabel }
   Write-Host "  Machine:     $shown"
-} catch { }
+} catch {
+  $machineErr = $_.Exception.Message
+  $machineStatus = 0
+  if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {
+    try { $machineStatus = [int]$_.Exception.Response.StatusCode } catch { }
+  }
+  if ($machineStatus -gt 0) {
+    Write-Warning "skid setup: machine report to $machineEndpoint failed (HTTP $machineStatus): $machineErr"
+  } else {
+    Write-Warning "skid setup: machine report to $machineEndpoint failed: $machineErr"
+  }
+}
+
+function Start-SkidAuthProxy([string]$ArgsLine) {
+  if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    Write-Warning 'skid setup: skid-auth-proxy scheduled task is only supported on Windows.'
+    return $false
+  }
+  try {
+    $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $ArgsLine -ErrorAction Stop
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser -ErrorAction Stop
+    $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited -ErrorAction Stop
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -ErrorAction Stop
+    Register-ScheduledTask -TaskName 'skid-auth-proxy' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    Start-ScheduledTask -TaskName 'skid-auth-proxy' -ErrorAction Stop | Out-Null
+    return $true
+  } catch {
+    Write-Warning "skid setup: could not register or start skid-auth-proxy: $($_.Exception.Message)"
+    return $false
+  }
+}
+
+$proxyReady = $false
 
 # 8. T3 Code, when it is installed: its usage limits read skid with this key
 # instead of the management key, and its Antigravity provider runs on skid.
@@ -304,18 +337,18 @@ try {
 if ($t3Installed) {
   $t3Url = $url
   $key = (Read-Text $keyFile).Trim()
+  $t3ProxyOk = $true
   if ($oidcMode) {
     $t3Url = 'http://127.0.0.1:8318'
     $key = 'skid-oidc-local'
-    try {
-      $psArgs = "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:8318"
-      $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs
-      $trigger = New-ScheduledTaskTrigger -AtLogOn
-      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-      Register-ScheduledTask -TaskName 'skid-auth-proxy' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-      Start-ScheduledTask -TaskName 'skid-auth-proxy' | Out-Null
-    } catch { }
+    $psArgs = "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:8318"
+    $proxyReady = Start-SkidAuthProxy $psArgs
+    $t3ProxyOk = $proxyReady
   }
+  if (-not $t3ProxyOk) {
+    Remove-Variable key
+    Write-Host "  T3 Code:     $t3SettingsPath (unchanged: skid-auth-proxy could not be started)"
+  } else {
   # The usage hub takes the key only once it is a skid user's key, which is
   # when skid took the machine report above.
   $hubTakesKey = $machineReported
@@ -425,6 +458,7 @@ if ($t3Installed) {
   }
   Remove-Variable key
   Write-Host "  T3 Code:     $t3SettingsPath ($($notes -join '; '))"
+  }
 }
 
 # 9. fx, when it is installed: fx requires https://ai-gateway.vercel.sh or a
@@ -439,20 +473,18 @@ if ($fxInstalled) {
   }
   $fxPort = if ($oidcMode) { '8318' } elseif ($env:SKID_FX_PROXY_PORT) { $env:SKID_FX_PROXY_PORT } else { '8319' }
   $fxUrl = "http://127.0.0.1:$fxPort"
+  $fxProxyOk = $proxyReady
   if (-not $oidcMode -or -not $t3Installed) {
-    try {
-      $psArgs = if ($oidcMode) {
-        "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort"
-      } else {
-        "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort -Upstream `"$url`" -KeyFile `"$keyFile`""
-      }
-      $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs
-      $trigger = New-ScheduledTaskTrigger -AtLogOn
-      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-      Register-ScheduledTask -TaskName 'skid-auth-proxy' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-      Start-ScheduledTask -TaskName 'skid-auth-proxy' | Out-Null
-    } catch { }
+    $psArgs = if ($oidcMode) {
+      "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort"
+    } else {
+      "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort -Upstream `"$url`" -KeyFile `"$keyFile`""
+    }
+    $fxProxyOk = Start-SkidAuthProxy $psArgs
   }
+  if (-not $fxProxyOk) {
+    Write-Host "  fx:          $fxSettingsPath (unchanged: skid-auth-proxy could not be started)"
+  } else {
   New-Item -ItemType Directory -Force -Path $fxDir | Out-Null
   $fxKeyPath = Join-Path $fxDir 'skid.key'
   $fxKeyTmp = "$fxKeyPath.tmp"
@@ -476,5 +508,6 @@ if ($fxInstalled) {
   })
   Write-Json $fxSettingsPath $fxSettings
   Write-Host "  fx:          $fxSettingsPath (gateway $fxUrl)"
+  }
 }
 }

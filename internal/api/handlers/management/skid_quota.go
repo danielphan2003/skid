@@ -48,9 +48,9 @@ type quotaAccount struct {
 }
 
 // UserQuota is T3 Code's HTTP usage source (GET /quota). It accepts a skid
-// user's client key and returns version 1 quota JSON containing the caller's
-// own token usage/limits plus one account per upstream subscription allowed by
-// the key's effective scope.
+// user's client key or OIDC bearer token and returns version 1 quota JSON
+// containing the caller's own token usage/limits plus one account per upstream
+// subscription allowed by the caller's effective scope.
 func (h *Handler) UserQuota(c *gin.Context) {
 	store := skidusers.Default()
 	if store == nil {
@@ -58,7 +58,16 @@ func (h *Handler) UserQuota(c *gin.Context) {
 		return
 	}
 	token := quotaBearer(c.GetHeader("Authorization"))
-	grant, ok, _ := store.Lookup(token)
+	var grant skidusers.Grant
+	var ok, refused bool
+	if token != "" && !strings.HasPrefix(token, skidusers.OIDCPrincipalPrefix) {
+		grant, ok, refused = store.Lookup(token)
+		if !ok && !refused {
+			if principal, oidcOK, oidcRefused := skidusers.VerifyOIDCBearer(c.Request.Context(), token); oidcOK && !oidcRefused && strings.HasPrefix(principal, skidusers.OIDCPrincipalPrefix) {
+				grant, ok, _ = store.Lookup(principal)
+			}
+		}
+	}
 	if !ok {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid API key"})
 		return

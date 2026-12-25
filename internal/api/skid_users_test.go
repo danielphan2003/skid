@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +120,68 @@ func TestSkidUserQuotaIsAvailableAsT3HTTPSource(t *testing.T) {
 		ojson.GetBytes(rr.Body.Bytes(), "accounts.#").Int() != 1 ||
 		ojson.GetBytes(rr.Body.Bytes(), "accounts.0.windows.#").Int() != 3 {
 		t.Errorf("unlimited key quota = %d %s, want one account with all usage windows", rr.Code, rr.Body.String())
+	}
+	// Raw internal oidc:<userID> principals must not authenticate /quota directly.
+	if rr := serveScoped(server, http.MethodGet, "/quota", skidusers.OIDCPrincipalPrefix+user.ID, "", nil); rr.Code != http.StatusUnauthorized {
+		t.Errorf("spoofed oidc principal status = %d, want 401", rr.Code)
+	}
+}
+
+func TestSkidUserQuotaAcceptsOIDCBearer(t *testing.T) {
+	store := useSkidStore(t)
+	server := newTestServerWithConfig(t, &proxyconfig.Config{})
+	email := "oidc-quota@example.com"
+	user, _, secret := skidUserKey(t, store, email,
+		skidusers.UserPatch{Limits: &skidusers.Limits{Daily: 1000, Weekly: 2000, Monthly: 4000}},
+		skidusers.KeyPatch{})
+	store.HandleUsage(context.Background(), coreusage.Record{
+		APIKey: secret, Provider: "codex", Model: "gpt-6-luna", RequestedAt: time.Now(),
+		Detail: coreusage.Detail{InputTokens: 250, TotalTokens: 250},
+	})
+
+	var mux http.ServeMux
+	var idp *httptest.Server
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q,"userinfo_endpoint":%q}`,
+			idp.URL, idp.URL+"/authorize", idp.URL+"/token", idp.URL+"/userinfo")
+	})
+	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer oidc-valid-quota-token":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"sub":"sub-1","email":%q,"groups":["skid_users"]}`, email)
+		case "Bearer oidc-admin-only-token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sub":"sub-2","email":"no-user@example.com","groups":["admins"]}`))
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	})
+	idp = httptest.NewServer(&mux)
+	t.Cleanup(idp.Close)
+
+	t.Setenv("SKID_OIDC_CLI_ISSUER", idp.URL)
+	t.Setenv("SKID_OIDC_CLI_CLIENT_ID", "skid-cli")
+	t.Setenv("SKID_OIDC_ADMIN_GROUP", "admins")
+
+	rr := serveScoped(server, http.MethodGet, "/quota", "oidc-valid-quota-token", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("OIDC quota status = %d: %s", rr.Code, rr.Body.String())
+	}
+	daily := ojson.GetBytes(rr.Body.Bytes(), `accounts.0.windows.#(id=="daily")`)
+	if !daily.Exists() || daily.Get("usedPercent").Int() != 25 || daily.Get("usedTokens").Int() != 250 {
+		t.Fatalf("OIDC quota daily window = %s, want 25%% / 250 tokens (body: %s)", daily.Raw, rr.Body.String())
+	}
+	if rr := serveScoped(server, http.MethodGet, "/quota", "oidc-admin-only-token", "", nil); rr.Code != http.StatusUnauthorized {
+		t.Errorf("admin-only OIDC quota status = %d, want 401", rr.Code)
+	}
+	disabled := true
+	if _, err := store.UpdateUser(user.ID, skidusers.UserPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	if rr := serveScoped(server, http.MethodGet, "/quota", "oidc-valid-quota-token", "", nil); rr.Code != http.StatusUnauthorized {
+		t.Errorf("disabled user OIDC quota status = %d, want 401", rr.Code)
 	}
 }
 
