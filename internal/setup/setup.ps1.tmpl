@@ -427,10 +427,32 @@ if ($t3Installed) {
   Write-Host "  T3 Code:     $t3SettingsPath ($($notes -join '; '))"
 }
 
-# 9. fx, when it is installed: point its gateway endpoint at skid.
+# 9. fx, when it is installed: fx requires https://ai-gateway.vercel.sh or a
+# loopback HTTP base_url, so point it at the local skid-auth proxy in both
+# OIDC (127.0.0.1:8318) and key (127.0.0.1:8319) modes.
 if ($fxInstalled) {
-  $fxUrl = if ($oidcMode) { 'http://127.0.0.1:8318' } else { $url }
-  $fxKey = if ($oidcMode) { 'skid-oidc-local' } else { (Read-Text $keyFile).Trim() }
+  if (-not $oidcMode) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $oidcAuthScript) | Out-Null
+    $authScriptBody = @'
+<% .OIDCAuthPS1 %>'@
+    Write-Text $oidcAuthScript (($authScriptBody -replace "`r`n", "`n") + "`n")
+  }
+  $fxPort = if ($oidcMode) { '8318' } elseif ($env:SKID_FX_PROXY_PORT) { $env:SKID_FX_PROXY_PORT } else { '8319' }
+  $fxUrl = "http://127.0.0.1:$fxPort"
+  if (-not $oidcMode -or -not $t3Installed) {
+    try {
+      $psArgs = if ($oidcMode) {
+        "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort"
+      } else {
+        "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort -Upstream `"$url`" -KeyFile `"$keyFile`""
+      }
+      $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs
+      $trigger = New-ScheduledTaskTrigger -AtLogOn
+      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+      Register-ScheduledTask -TaskName 'skid-auth-proxy' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+      Start-ScheduledTask -TaskName 'skid-auth-proxy' | Out-Null
+    } catch { }
+  }
   New-Item -ItemType Directory -Force -Path $fxDir | Out-Null
   $fxKeyPath = Join-Path $fxDir 'skid.key'
   $fxKeyTmp = "$fxKeyPath.tmp"
@@ -443,9 +465,8 @@ if ($fxInstalled) {
       Fail 'could not restrict the fx key file to the current user.'
     }
   }
-  [IO.File]::WriteAllText($fxKeyTmp, "$fxKey`n", (New-Object Text.UTF8Encoding $false))
+  [IO.File]::WriteAllText($fxKeyTmp, "skid-local`n", (New-Object Text.UTF8Encoding $false))
   Move-Item -Force -LiteralPath $fxKeyTmp -Destination $fxKeyPath
-  Remove-Variable fxKey
   Backup $fxSettingsPath
   Set-Property $fxSettings 'provider' 'gateway'
   if ($fxSettings.PSObject.Properties['credential_source']) { $fxSettings.PSObject.Properties.Remove('credential_source') }

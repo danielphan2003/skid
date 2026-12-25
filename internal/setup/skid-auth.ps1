@@ -5,7 +5,8 @@ param(
   [ValidateSet('login', 'token', 'serve')]
   [string]$Command,
   [string]$Upstream = '',
-  [string]$Listen = '127.0.0.1:8318'
+  [string]$Listen = '127.0.0.1:8318',
+  [string]$KeyFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -194,7 +195,10 @@ function Get-MachineHeaders {
   return $headers
 }
 
-function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride) {
+function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$StaticKeyFile) {
+  if ($StaticKeyFile -and -not $UpstreamOverride) {
+    throw 'skid-auth: -Upstream is required with -KeyFile'
+  }
   Add-Type -AssemblyName System.Net.Http
   $handler = New-Object System.Net.Http.HttpClientHandler
   $handler.AllowAutoRedirect = $false
@@ -244,8 +248,16 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride) {
         $machineHeaders = Get-MachineHeaders
         $resp = $null
         for ($attempt = 0; $attempt -lt 2; $attempt++) {
-          $tokData = Get-ValidToken -ForceRefresh:($attempt -eq 1)
-          $base = if ($UpstreamOverride) { $UpstreamOverride } else { [string]$tokData.upstream }
+          if ($StaticKeyFile) {
+            $staticKey = ([IO.File]::ReadAllText($StaticKeyFile, (New-Object Text.UTF8Encoding $false))).Trim()
+            if (-not $staticKey) { throw "skid-auth: empty key file: $StaticKeyFile" }
+            $accessToken = $staticKey
+            $base = $UpstreamOverride
+          } else {
+            $tokData = Get-ValidToken -ForceRefresh:($attempt -eq 1)
+            $accessToken = [string]$tokData.access_token
+            $base = if ($UpstreamOverride) { $UpstreamOverride } else { [string]$tokData.upstream }
+          }
           if (-not $base) { throw 'skid-auth: no upstream configured' }
           $targetUri = $base.TrimEnd('/') + $ctx.Request.RawUrl
 
@@ -268,13 +280,13 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride) {
               $null = $reqMsg.Content.Headers.TryAddWithoutValidation($hk, $hv)
             }
           }
-          $null = $reqMsg.Headers.TryAddWithoutValidation('Authorization', "Bearer $($tokData.access_token)")
+          $null = $reqMsg.Headers.TryAddWithoutValidation('Authorization', "Bearer $accessToken")
           foreach ($mk in $machineHeaders.Keys) {
             $null = $reqMsg.Headers.TryAddWithoutValidation($mk, $machineHeaders[$mk])
           }
 
           $resp = $client.SendAsync($reqMsg, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-          if ([int]$resp.StatusCode -eq 401 -and $attempt -eq 0) {
+          if ([int]$resp.StatusCode -eq 401 -and $attempt -eq 0 -and -not $StaticKeyFile) {
             $resp.Dispose()
             $reqMsg.Dispose()
             continue
@@ -330,4 +342,4 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride) {
 
 if ($Command -eq 'login') { Invoke-Login $Upstream }
 elseif ($Command -eq 'token') { Invoke-Token }
-elseif ($Command -eq 'serve') { Invoke-Serve $Listen $Upstream }
+elseif ($Command -eq 'serve') { Invoke-Serve $Listen $Upstream $KeyFile }

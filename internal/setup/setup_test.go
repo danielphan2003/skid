@@ -242,7 +242,7 @@ func TestBashScriptConfiguresFxOptionally(t *testing.T) {
 	for _, want := range []string{
 		`"provider": "gateway"`,
 		`"theme": "dark"`,
-		`"base_url": "http://127.0.0.1:8318"`,
+		`"base_url": "http://127.0.0.1:8319"`,
 		`"file": "skid.key"`,
 	} {
 		if !strings.Contains(settings, want) {
