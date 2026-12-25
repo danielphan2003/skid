@@ -106,8 +106,7 @@ func (m *machine) checkT3(t *testing.T, r setupRunner, hubTakesKey bool) {
 	}
 	want["providerInstances"].(map[string]any)["antigravity"] = map[string]any{
 		"driver": "antigravity", "displayName": "Antigravity", "enabled": true,
-		"config":      map[string]any{"authMethod": "gemini-api-key", "apiKey": psKey},
-		"environment": []any{map[string]any{"name": "GOOGLE_GEMINI_BASE_URL", "value": m.server.URL, "sensitive": false}},
+		"config": map[string]any{"authMethod": "gateway", "gatewayUrl": m.server.URL, "apiKey": psKey},
 	}
 	sameValue(t, "T3 settings.json", got, want)
 	backups := m.t3Backups(t)
@@ -322,5 +321,38 @@ func TestSetupKeepsAntigravityTurnedOff(t *testing.T) {
 		if got["enabled"] != false {
 			t.Fatalf("the rerun turned Antigravity back on: %v", got)
 		}
+	})
+}
+
+func TestSetupMigratesT3AntigravityFromLegacyGeminiAPIKey(t *testing.T) {
+	eachRunner(t, func(t *testing.T, r setupRunner) {
+		m := newMachine(t, allTools...)
+		write(t, m.t3Settings(), mustJSON(t, map[string]any{
+			"providerInstances": map[string]any{
+				"antigravity": map[string]any{
+					"driver":      "antigravity",
+					"displayName": "Antigravity",
+					"enabled":     false,
+					"config":      map[string]any{"authMethod": "gemini-api-key", "apiKey": t3Redacted},
+					"environment": []any{
+						map[string]any{"name": "GOOGLE_GEMINI_BASE_URL", "value": m.server.URL, "sensitive": false},
+						map[string]any{"name": "OTHER", "value": "1", "sensitive": false},
+					},
+				},
+			},
+		}))
+		write(t, m.t3Secret("provider-config-"+b64url("antigravity")+"-"+b64url("antigravity")+"-"+b64url("apiKey")), psKey)
+		if out, err := r.run(t, m, psKey); err != nil {
+			t.Fatalf("setup failed: %v\n%s", err, out)
+		}
+		got := decodeJSON(t, read(t, m.t3Settings()))["providerInstances"].(map[string]any)["antigravity"].(map[string]any)
+		want := map[string]any{
+			"driver":      "antigravity",
+			"displayName": "Antigravity",
+			"enabled":     false,
+			"config":      map[string]any{"authMethod": "gateway", "gatewayUrl": m.server.URL, "apiKey": t3Redacted},
+			"environment": []any{map[string]any{"name": "OTHER", "value": "1", "sensitive": false}},
+		}
+		sameValue(t, "migrated antigravity instance", got, want)
 	})
 }

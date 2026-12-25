@@ -405,25 +405,31 @@ if name is None:
         name += "-skid"
 inst = instances.setdefault(name, {})
 before = json.dumps(inst, sort_keys=True)
-# First pointed at skid when its base URL is not skid's yet.
-first = not any(isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL" and v.get("value") == url
-                for v in (inst.get("environment") if isinstance(inst.get("environment"), list) else []))
+def base_url(v):
+    return isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL"
+env = inst.get("environment") if isinstance(inst.get("environment"), list) else []
+config = inst["config"] if isinstance(inst.get("config"), dict) else {}
+# First pointed at skid when neither gatewayUrl nor legacy GOOGLE_GEMINI_BASE_URL is skid's yet.
+first = not (
+    (config.get("authMethod") == "gateway" and config.get("gatewayUrl") == url)
+    or any(base_url(v) and v.get("value") == url for v in env)
+)
 inst["driver"] = "antigravity"
 inst.setdefault("displayName", "Antigravity")
 if first:
     # Turned on when first pointed at skid; a later rerun leaves the switch alone.
     inst["enabled"] = True
-config = inst["config"] if isinstance(inst.get("config"), dict) else {}
 inst["config"] = config
-config["authMethod"] = "gemini-api-key"
+config["authMethod"] = "gateway"
+config["gatewayUrl"] = url
 if not current(config.get("apiKey"), f"provider-config-{b64(name)}-{b64('antigravity')}-{b64('apiKey')}"):
     config["apiKey"] = key
-def base_url(v):
-    return isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL"
-env = inst.get("environment") if isinstance(inst.get("environment"), list) else []
-base_urls = [v for v in env if base_url(v)]
-if not (len(base_urls) == 1 and base_urls[0].get("value") == url and base_urls[0].get("sensitive") is False):
-    inst["environment"] = [v for v in env if not base_url(v)] + [{"name": "GOOGLE_GEMINI_BASE_URL", "value": url, "sensitive": False}]
+if any(base_url(v) for v in env):
+    kept = [v for v in env if not base_url(v)]
+    if kept:
+        inst["environment"] = kept
+    else:
+        inst.pop("environment", None)
 if json.dumps(inst, sort_keys=True) != before:
     changed = True
 notes.append("Antigravity runs on skid")
