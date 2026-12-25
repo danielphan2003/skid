@@ -254,6 +254,32 @@ func TestBashScriptConfiguresFxOptionally(t *testing.T) {
 	}
 }
 
+func TestWindowsSetupRestartsAndVerifiesProxy(t *testing.T) {
+	t.Setenv(URLsEnv, "https://skid.example.test")
+	ps := serveScript(t, "/setup.ps1", nil)
+	for _, want := range []string{
+		"function Stop-StaleSkidAuthProxy",
+		"function Wait-SkidAuthProxy",
+		"Stop-StaleSkidAuthProxy $ScriptPath",
+		"Wait-SkidAuthProxy $HealthPort",
+		"Start-SkidAuthProxy $psArgs $oidcAuthScript 8318",
+		"Start-SkidAuthProxy $psArgs $oidcAuthScript ([int]$fxPort)",
+		"$retryDelays = @(1, 2, 5, 10)",
+		"failed to listen on ${prefix} (attempt $attemptIdx/$maxBindAttempts)",
+		"proxy fatal error (attempt $attemptIdx/$maxBindAttempts)",
+		"DefaultConnectionLimit = 64",
+		"CreateRunspacePool(1, 32)",
+		"[System.Threading.Monitor]::Enter($State.TokenLock)",
+		"[System.Threading.Monitor]::Enter($State.LogLock)",
+		"if ($oidcMode -and $proxyReady)",
+		"Set-Property $p.options 'baseURL' 'http://127.0.0.1:8318/v1'",
+	} {
+		if !strings.Contains(ps, want) {
+			t.Fatalf("setup.ps1 missing %q", want)
+		}
+	}
+}
+
 func firstLines(s string, n int) string {
 	lines := strings.SplitN(s, "\n", n+1)
 	if len(lines) > n {
