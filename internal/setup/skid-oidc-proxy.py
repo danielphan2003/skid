@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import http.client
 import http.server
@@ -30,8 +31,12 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+if os.name != "nt":
+    import fcntl
+
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "skid"
 TOKEN_FILE = CONFIG_DIR / "oidc-tokens.json"
+TOKEN_LOCK_FILE = CONFIG_DIR / "oidc-tokens.lock"
 ACCESS_TOKEN_FILE = CONFIG_DIR / "oidc-access-token"
 MACHINE_FILE = CONFIG_DIR / "machine.json"
 HOP_HEADERS = frozenset({
@@ -76,8 +81,26 @@ def discover(upstream: str) -> dict[str, str]:
     }
 
 
+@contextlib.contextmanager
+def token_file_lock():
+    if os.name == "nt":
+        yield
+        return
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(CONFIG_DIR, 0o700)
+    fd = os.open(TOKEN_LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def _write_private(path: Path, text: str) -> None:
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     if os.name == "nt":
         tmp.write_text(text, encoding="utf-8")
     else:
@@ -260,23 +283,30 @@ class TokenManager:
         self._lock = threading.Lock()
         self._data: dict | None = None
 
-    def get_token(self, force_refresh: bool = False) -> tuple[str, str]:
-        with self._lock:
-            if self._data is None:
-                self._data = load_tokens()
+    def get_token(self, force_refresh: bool = False, failed_token: str = "") -> tuple[str, str]:
+        with self._lock, token_file_lock():
+            self._data = load_tokens()
             now = time.time()
             if not force_refresh and self._data.get("access_token") and now < float(self._data.get("expires_at", 0)) - 60:
+                return self._data["access_token"], self._data["upstream"]
+            if force_refresh and failed_token and self._data.get("access_token") and self._data["access_token"] != failed_token:
                 return self._data["access_token"], self._data["upstream"]
             refresh = self._data.get("refresh_token", "")
             if not refresh:
                 if not force_refresh and self._data.get("access_token") and now < float(self._data.get("expires_at", 0)):
                     return self._data["access_token"], self._data["upstream"]
-                raise RuntimeError("access token expired and no refresh token available; run 'skid-oidc-proxy login'")
-            tok = http_json(self._data["token_endpoint"], data={
-                "grant_type": "refresh_token",
-                "client_id": self._data["client_id"],
-                "refresh_token": refresh,
-            })
+                raise RuntimeError("access token expired and no refresh token available; run 'skid-auth login'")
+            try:
+                tok = http_json(self._data["token_endpoint"], data={
+                    "grant_type": "refresh_token",
+                    "client_id": self._data["client_id"],
+                    "refresh_token": refresh,
+                })
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 401):
+                    up = self._data.get("upstream") or "<skid-url>"
+                    raise RuntimeError(f"OIDC refresh token was rejected or revoked (HTTP {exc.code}); run 'skid-auth login --upstream {up}'") from exc
+                raise
             self._data["access_token"] = tok["access_token"]
             if tok.get("refresh_token"):
                 self._data["refresh_token"] = tok["refresh_token"]
@@ -324,9 +354,11 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                     self.rfile.readline()
                 body = b"".join(chunks)
 
+            last_token = ""
             for attempt in range(2):
                 try:
-                    access_token, saved_upstream = tokens.get_token(force_refresh=(attempt == 1))
+                    access_token, saved_upstream = tokens.get_token(force_refresh=(attempt == 1), failed_token=last_token)
+                    last_token = access_token
                 except Exception as exc:
                     err = json.dumps({"error": {"message": f"skid-oidc-proxy: {exc}"}}).encode("utf-8")
                     self.send_response(401)

@@ -501,24 +501,32 @@ if ($t3Installed) {
 }
 
 # Once the local concurrent OIDC proxy is healthy on 127.0.0.1:8318, route
-# OpenCode's opencode-cliproxy plugin through it so GET /v1/models never hits
-# 401 on token expiry. CLI-only machines (no proxy) keep direct upstream + skid-oidc.
+# OpenCode's opencode-cliproxy plugin through it and remove ./plugins/skid-oidc
+# so OpenCode never refreshes oidc-tokens.json outside the proxy's lock.
+# CLI-only machines (no proxy) keep direct upstream + skid-oidc.
 if ($oidcMode -and $proxyReady) {
   try {
     $ocCfg = Read-Json $opencodeConfigPath
     if ($ocCfg.PSObject.Properties['plugins']) {
       $ocUpdated = $false
+      $keptPlugins = @()
       foreach ($p in @($ocCfg.plugins)) {
+        if ($p -is [pscustomobject] -and $p.PSObject.Properties['package'] -and $p.package -eq './plugins/skid-oidc') {
+          $ocUpdated = $true
+          continue
+        }
         if ($p -is [pscustomobject] -and $p.PSObject.Properties['package'] -and $p.package -eq './plugins/skid' -and
             $p.PSObject.Properties['options'] -and $p.options -is [pscustomobject]) {
           Set-Property $p.options 'baseURL' 'http://127.0.0.1:8318/v1'
           Set-Property $p.options 'apiKey' 'skid-oidc-local'
           $ocUpdated = $true
         }
+        $keptPlugins += $p
       }
       if ($ocUpdated) {
+        Set-Property $ocCfg 'plugins' $keptPlugins
         Write-Json $opencodeConfigPath $ocCfg
-        Write-Host "  OpenCode:    $opencodeConfigPath (plugin routed via http://127.0.0.1:8318/v1)"
+        Write-Host "  OpenCode:    $opencodeConfigPath (plugin routed via http://127.0.0.1:8318/v1; skid-oidc plugin disabled)"
       }
     }
   } catch {

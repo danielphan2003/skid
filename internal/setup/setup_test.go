@@ -269,13 +269,26 @@ func TestWindowsSetupRestartsAndVerifiesProxy(t *testing.T) {
 		"proxy fatal error (attempt $attemptIdx/$maxBindAttempts)",
 		"DefaultConnectionLimit = 64",
 		"CreateRunspacePool(1, 32)",
-		"[System.Threading.Monitor]::Enter($State.TokenLock)",
+		"Local\\skid-oidc-token-",
+		"AbandonedMutexException",
+		"OIDC refresh token was rejected or revoked",
 		"[System.Threading.Monitor]::Enter($State.LogLock)",
 		"if ($oidcMode -and $proxyReady)",
 		"Set-Property $p.options 'baseURL' 'http://127.0.0.1:8318/v1'",
+		"$p.package -eq './plugins/skid-oidc'",
+		"skid-oidc plugin disabled",
 	} {
 		if !strings.Contains(ps, want) {
 			t.Fatalf("setup.ps1 missing %q", want)
+		}
+	}
+	bash := serveScript(t, "/setup", nil)
+	for _, want := range []string{
+		"fcntl.flock(fd, fcntl.LOCK_EX)",
+		"OIDC refresh token was rejected or revoked",
+	} {
+		if !strings.Contains(bash, want) {
+			t.Fatalf("setup.sh missing %q", want)
 		}
 	}
 }
