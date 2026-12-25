@@ -447,8 +447,9 @@ PY
 fi
 
 # 9. fx, when it is installed: fx requires https://ai-gateway.vercel.sh or a
-# loopback HTTP base_url, so point it at the local skid-auth proxy on
-# 127.0.0.1:${oidc_port} in both OIDC and key modes.
+# loopback HTTP base_url, so point it at the local skid-auth proxy in both
+# OIDC (127.0.0.1:${oidc_port}) and key (127.0.0.1:${SKID_FX_PROXY_PORT:-8319})
+# modes. Key mode uses 8319 by default to avoid colliding with t3-quota on 8318.
 if command -v fx >/dev/null 2>&1; then
   if [[ -z ${auth_bin:-} ]]; then
     auth_bin="${HOME}/.local/bin/skid-auth"
@@ -459,9 +460,11 @@ if command -v fx >/dev/null 2>&1; then
     mv "$auth_bin.tmp" "$auth_bin"
   fi
   if (( oidc_mode == 1 )); then
-    fx_proxy_args="serve --listen 127.0.0.1:${oidc_port}"
+    fx_port="$oidc_port"
+    fx_proxy_args="serve --listen 127.0.0.1:${fx_port}"
   else
-    fx_proxy_args="serve --listen 127.0.0.1:${oidc_port} --upstream $url --key-file $keyfile"
+    fx_port="${SKID_FX_PROXY_PORT:-8319}"
+    fx_proxy_args="serve --listen 127.0.0.1:${fx_port} --upstream $url --key-file $keyfile"
   fi
   if (( oidc_mode == 0 )) || [[ ! -s $t3_settings ]]; then
     if command -v systemctl >/dev/null 2>&1 && [[ $(uname -s) == Linux ]]; then
@@ -501,7 +504,7 @@ PLIST
       launchctl bootstrap "gui/$(id -u)" "$la_dir/me.c-137.skid-auth.plist" >/dev/null 2>&1 || true
     fi
   fi
-  fx_url="http://127.0.0.1:${oidc_port}"
+  fx_url="http://127.0.0.1:${fx_port}"
   mkdir -p "$fx_dir"
   printf '%s\n' "skid-local" >"$fx_dir/skid.key.tmp"
   chmod 0600 "$fx_dir/skid.key.tmp"
