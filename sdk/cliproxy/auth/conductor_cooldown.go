@@ -1935,6 +1935,95 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 	return snapshot, models, nil
 }
 
+// ResetQuotaModels clears quota/cooldown state for the named models of an auth
+// and resumes registry routing without touching other models' cooldowns.
+func (m *Manager) ResetQuotaModels(ctx context.Context, authID string, models []string) (*Auth, []string, error) {
+	if m == nil {
+		return nil, nil, nil
+	}
+	authID = strings.TrimSpace(authID)
+	if authID == "" {
+		return nil, nil, fmt.Errorf("auth id is required")
+	}
+	requested := dedupeStrings(models)
+	if len(requested) == 0 {
+		return nil, nil, fmt.Errorf("at least one model is required")
+	}
+
+	now := time.Now()
+	var snapshot *Auth
+	modelsReset := make([]string, 0, len(requested))
+	cooldownStateChanged := false
+
+	releaseMutation := m.lockAuthMutation(authID)
+	defer releaseMutation()
+	m.mu.Lock()
+	auth, ok := m.auths[authID]
+	if !ok || auth == nil {
+		m.mu.Unlock()
+		return nil, nil, nil
+	}
+
+	var cooldownRecordsBefore []CooldownStateRecord
+	trackCooldownState := m.cooldownStore != nil
+	if trackCooldownState {
+		cooldownRecordsBefore = m.cooldownStateRecordsForAuthLocked(auth, now)
+	}
+
+	keys := make([]string, 0, len(requested))
+	for _, model := range requested {
+		resolved := resolveAuthModelKeys(auth, model, auth.ModelStates, identityModelState)
+		keys = append(keys, resolved.ResetKeys()...)
+	}
+	keys = dedupeStrings(keys)
+	reset := ResetCredentialQuota(auth, keys, now)
+	modelsReset = append(modelsReset, reset.Models...)
+	if len(modelsReset) == 0 && !reset.Account {
+		m.mu.Unlock()
+		return nil, nil, nil
+	}
+	sort.Strings(modelsReset)
+	if len(modelsReset) == 0 {
+		modelsReset = requested
+	}
+	modelsReset = dedupeStrings(modelsReset)
+	auth.Generation++
+	auth.UpdatedAt = now
+	snapshot = auth.Clone()
+	if trackCooldownState {
+		cooldownRecordsAfter := m.cooldownStateRecordsForAuthLocked(auth, now)
+		cooldownStateChanged = !cooldownStateRecordsEqual(cooldownRecordsBefore, cooldownRecordsAfter)
+	}
+	errPersist := m.persistLocked(ctx, auth)
+	m.mu.Unlock()
+	releaseMutation()
+
+	defer func() {
+		if cooldownStateChanged {
+			m.persistCooldownStates(context.Background())
+		}
+	}()
+
+	supportedModels, regEpoch := registry.GetGlobalRegistry().GetModelsAndEpochForClient(authID)
+	projections := make([]registry.ClientModelProjection, 0, len(supportedModels))
+	for _, sm := range supportedModels {
+		if sm == nil || strings.TrimSpace(sm.ID) == "" {
+			continue
+		}
+		projections = append(projections, m.clientModelProjectionForAuth(snapshot, sm.ID, now))
+	}
+	if snapshot != nil {
+		registry.GetGlobalRegistry().ApplyClientModelProjections(authID, regEpoch, snapshot.Generation, projections)
+	}
+	if m.scheduler != nil && snapshot != nil {
+		m.scheduler.upsertAuth(snapshot)
+	}
+	if errPersist != nil {
+		return nil, nil, errPersist
+	}
+	return snapshot, modelsReset, nil
+}
+
 func modelsForRegisteredAuth(authID string) []string {
 	supportedModels := registry.GetGlobalRegistry().GetModelsForClient(authID)
 	models := make([]string, 0, len(supportedModels))
