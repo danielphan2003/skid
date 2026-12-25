@@ -239,6 +239,7 @@ func (h *Handler) subscriptionQuotaAccounts(grant skidusers.Grant) []quotaAccoun
 		if len(results[i]) == 0 {
 			continue
 		}
+		h.reconcileQuotaCooldowns(context.Background(), target.auth, target.provider, results[i])
 		ordinals[target.provider]++
 		accounts = append(accounts, quotaAccount{
 			ID:      quotaSubID(target.provider, target.auth.ID),
@@ -247,6 +248,180 @@ func (h *Handler) subscriptionQuotaAccounts(grant skidusers.Grant) []quotaAccoun
 		})
 	}
 	return accounts
+}
+
+const quotaCooldownRevalidateInterval = 5 * time.Minute
+
+func quotaCooldownProvider(auth *coreauth.Auth) string {
+	if auth == nil {
+		return ""
+	}
+	if opencodego.IsProvider(auth.Provider) {
+		return opencodego.ProviderKey
+	}
+	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	// Codex is left out until usage parsing covers additional model limits and
+	// SIWC token partitions; manual reset and verify paths remain available.
+	switch provider {
+	case "antigravity", "claude", "xai":
+		return provider
+	default:
+		return ""
+	}
+}
+
+func hasActiveQuotaCooldown(auth *coreauth.Auth, now time.Time) bool {
+	for _, view := range coreauth.CooldownSnapshotForAuth(auth, now) {
+		if view.Reason == "quota" || view.Reason == "credential_quota" {
+			return true
+		}
+	}
+	return false
+}
+
+func quotaWindowsAvailable(windows []quotaWindow) bool {
+	if len(windows) == 0 {
+		return false
+	}
+	for _, window := range windows {
+		if window.UsedPercent >= 100 {
+			return false
+		}
+	}
+	return true
+}
+
+func antigravityFamilyAvailable(windows []quotaWindow, prefix string) bool {
+	found := false
+	for _, window := range windows {
+		if !strings.HasPrefix(window.ID, prefix) {
+			continue
+		}
+		found = true
+		if window.UsedPercent >= 100 {
+			return false
+		}
+	}
+	return found
+}
+
+func antigravityModelFamily(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasPrefix(model, "gemini-"):
+		return "gemini-"
+	case strings.HasPrefix(model, "claude-"), strings.HasPrefix(model, "gpt-"):
+		return "3p-"
+	default:
+		return ""
+	}
+}
+
+func (h *Handler) reconcileQuotaCooldowns(ctx context.Context, auth *coreauth.Auth, provider string, windows []quotaWindow) bool {
+	if h == nil || h.authManager == nil || auth == nil || len(windows) == 0 {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), "codex") {
+		return false
+	}
+	now := time.Now()
+	var credentialQuota bool
+	var modelModels []string
+	for _, view := range coreauth.CooldownSnapshotForAuth(auth, now) {
+		switch {
+		case view.Scope == "credential" && (view.Reason == "quota" || view.Reason == "credential_quota"):
+			credentialQuota = true
+		case view.Scope == "model" && view.Reason == "quota" && strings.TrimSpace(view.ModelKey) != "":
+			modelModels = append(modelModels, view.ModelKey)
+		}
+	}
+	if !credentialQuota && len(modelModels) == 0 {
+		return false
+	}
+
+	if credentialQuota {
+		if !quotaWindowsAvailable(windows) {
+			return false
+		}
+		updated, _, err := h.authManager.ResetQuotaIfCurrent(ctx, auth)
+		if err != nil {
+			log.WithError(err).WithField("provider", provider).Warn("skid quota: failed to release quota cooldown")
+			return false
+		}
+		if updated == nil {
+			return false
+		}
+		log.WithField("provider", provider).WithField("auth_index", auth.Index).Info("skid quota: released quota cooldown after quota observation")
+		return true
+	}
+
+	var models []string
+	if strings.EqualFold(provider, "antigravity") {
+		geminiAvailable := antigravityFamilyAvailable(windows, "gemini-")
+		threePAvailable := antigravityFamilyAvailable(windows, "3p-")
+		for _, model := range modelModels {
+			switch antigravityModelFamily(model) {
+			case "gemini-":
+				if geminiAvailable {
+					models = append(models, model)
+				}
+			case "3p-":
+				if threePAvailable {
+					models = append(models, model)
+				}
+			default:
+				if geminiAvailable && threePAvailable {
+					models = append(models, model)
+				}
+			}
+		}
+	} else if quotaWindowsAvailable(windows) {
+		models = append(models, modelModels...)
+	}
+	if len(models) == 0 {
+		return false
+	}
+	updated, _, err := h.authManager.ResetQuotaModels(ctx, auth, models)
+	if err != nil {
+		log.WithError(err).WithField("provider", provider).Warn("skid quota: failed to release model quota cooldowns")
+		return false
+	}
+	if updated == nil {
+		return false
+	}
+	log.WithField("provider", provider).WithField("auth_index", auth.Index).WithField("models", models).Info("skid quota: released model quota cooldowns after quota observation")
+	return true
+}
+
+func (h *Handler) startQuotaCooldownRevalidation() {
+	go func() {
+		ticker := time.NewTicker(quotaCooldownRevalidateInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			h.revalidateQuotaCooldowns(context.Background())
+		}
+	}()
+}
+
+func (h *Handler) revalidateQuotaCooldowns(ctx context.Context) {
+	if h == nil || h.authManager == nil {
+		return
+	}
+	now := time.Now()
+	for _, auth := range h.authManager.List() {
+		if auth == nil || auth.Disabled || auth.Status == coreauth.StatusDisabled || !hasActiveQuotaCooldown(auth, now) {
+			continue
+		}
+		provider := quotaCooldownProvider(auth)
+		if provider == "" {
+			continue
+		}
+		windows, err := h.fetchSubscriptionQuotaWindows(provider, auth)
+		if err != nil || len(windows) == 0 {
+			continue
+		}
+		h.reconcileQuotaCooldowns(ctx, auth, provider, windows)
+	}
 }
 
 func (h *Handler) fetchSubscriptionQuotaWindows(provider string, auth *coreauth.Auth) ([]quotaWindow, error) {
