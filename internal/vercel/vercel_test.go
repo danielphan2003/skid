@@ -24,6 +24,7 @@ func TestDeviceFlowAndProxyRefresh(t *testing.T) {
 	var gatewayCalls atomic.Int32
 	var lastAuth atomic.Value
 	var lastTeam atomic.Value
+	var lastTeamQuery atomic.Value
 	var lastPath atomic.Value
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -79,6 +80,7 @@ func TestDeviceFlowAndProxyRefresh(t *testing.T) {
 			lastPath.Store(r.URL.Path)
 			lastAuth.Store(r.Header.Get("Authorization"))
 			lastTeam.Store(r.Header.Get("X-Vercel-Ai-Gateway-Team"))
+			lastTeamQuery.Store(r.URL.Query().Get("teamId"))
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"data":[{"id":"deepseek/deepseek-v4.1-flash-1214"}]}`))
 		case "/v4/ai/language-model":
@@ -189,16 +191,16 @@ func TestDeviceFlowAndProxyRefresh(t *testing.T) {
 		t.Fatalf("status leaked secret token: %s", statusBody)
 	}
 
-	// Proxy GET /coding-agent/v1/models swaps client key for Vercel token + team header.
-	code, body := do(http.MethodGet, "/coding-agent/v1/models", nil, map[string]string{
-		"Authorization":             "Bearer sk-client",
+	// Proxy GET /coding-agent/v1/models swaps client key for Vercel token + team header/query.
+	code, body := do(http.MethodGet, "/coding-agent/v1/models?teamId=spoofed", nil, map[string]string{
+		"Authorization":            "Bearer sk-client",
 		"X-Vercel-Ai-Gateway-Team": "spoofed",
 	})
 	if code != http.StatusOK || !strings.Contains(body, "deepseek-v4.1-flash-1214") {
 		t.Fatalf("models proxy status=%d body=%s", code, body)
 	}
-	if lastAuth.Load() != "Bearer vca_initial" || lastTeam.Load() != "team_1" {
-		t.Fatalf("upstream headers auth=%v team=%v", lastAuth.Load(), lastTeam.Load())
+	if lastAuth.Load() != "Bearer vca_initial" || lastTeam.Load() != "team_1" || lastTeamQuery.Load() != "team_1" {
+		t.Fatalf("upstream auth=%v teamHeader=%v teamQuery=%v", lastAuth.Load(), lastTeam.Load(), lastTeamQuery.Load())
 	}
 
 	// Proxy POST /v4/ai/language-model retries once after 401 by refreshing token.
