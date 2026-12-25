@@ -309,7 +309,7 @@ Description=skid local OIDC proxy for Antigravity and T3 Code
 After=network-online.target
 
 [Service]
-ExecStart=$oidc_bin serve --listen 127.0.0.1:8318
+ExecStart=$auth_bin serve --listen 127.0.0.1:8318
 Restart=on-failure
 RestartSec=3
 
@@ -326,7 +326,7 @@ UNIT
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>me.c-137.skid-auth</string>
-  <key>ProgramArguments</key><array><string>$oidc_bin</string><string>serve</string><string>--listen</string><string>127.0.0.1:8318</string></array>
+  <key>ProgramArguments</key><array><string>$auth_bin</string><string>serve</string><string>--listen</string><string>127.0.0.1:8318</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
 </dict></plist>

@@ -308,7 +308,7 @@ if ($t3Installed) {
     $t3Url = 'http://127.0.0.1:8318'
     $key = 'skid-oidc-local'
     try {
-      $psArgs = "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcScriptPath`" serve -Listen 127.0.0.1:8318"
+      $psArgs = "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:8318"
       $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs
       $trigger = New-ScheduledTaskTrigger -AtLogOn
       $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
