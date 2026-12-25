@@ -231,20 +231,36 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
   )
 
   $prefix = "http://$($BindAddr.TrimEnd('/'))/"
-  $listener = New-Object Net.HttpListener
-  $listener.Prefixes.Add($prefix)
-  try {
-    $listener.Start()
-  } catch {
-    Write-ProxyLog "failed to listen on ${prefix}: $($_.Exception.Message)"
-    $listener.Close()
-    $client.Dispose()
-    throw
-  }
-  Write-ProxyLog "proxy listening on $prefix (log: $proxyLogFile)"
+  # conhost.exe --headless swallows PowerShell's exit code on Windows, so Task
+  # Scheduler's restart policy will not trigger on crash; retry bind/fatal
+  # errors in-process with bounded backoff instead.
+  $retryDelays = @(1, 2, 5, 10)
+  $maxBindAttempts = $retryDelays.Count + 1
+  $attemptIdx = 0
 
   try {
-    while ($listener.IsListening) {
+    while ($true) {
+      $listener = New-Object Net.HttpListener
+      $listener.Prefixes.Add($prefix)
+      $startedAt = $null
+      try {
+        $listener.Start()
+        $startedAt = [DateTime]::UtcNow
+        $attemptIdx = 0
+      } catch {
+        $attemptIdx++
+        Write-ProxyLog "failed to listen on ${prefix} (attempt $attemptIdx/$maxBindAttempts): $($_.Exception.Message)"
+        try { $listener.Close() } catch {}
+        if ($attemptIdx -ge $maxBindAttempts) {
+          throw
+        }
+        Start-Sleep -Seconds $retryDelays[$attemptIdx - 1]
+        continue
+      }
+      Write-ProxyLog "proxy listening on $prefix (log: $proxyLogFile)"
+
+      try {
+        while ($listener.IsListening) {
       $ctx = $listener.GetContext()
       try {
         if ($ctx.Request.Url.AbsolutePath -eq '/healthz') {
@@ -354,14 +370,24 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
           $ctx.Response.Close()
         } catch {}
       }
+        }
+        break
+      } catch {
+        $ranLongEnough = ($null -ne $startedAt) -and (([DateTime]::UtcNow - $startedAt).TotalSeconds -ge 30)
+        if ($ranLongEnough) { $attemptIdx = 0 }
+        $attemptIdx++
+        Write-ProxyLog "proxy fatal error (attempt $attemptIdx/$maxBindAttempts): $($_.Exception.Message)"
+        if ($attemptIdx -ge $maxBindAttempts) {
+          throw
+        }
+        Start-Sleep -Seconds $retryDelays[$attemptIdx - 1]
+      } finally {
+        Write-ProxyLog 'proxy stopping'
+        try { $listener.Stop() } catch {}
+        try { $listener.Close() } catch {}
+      }
     }
-  } catch {
-    Write-ProxyLog "proxy fatal error: $($_.Exception.Message)"
-    throw
   } finally {
-    Write-ProxyLog 'proxy stopping'
-    $listener.Stop()
-    $listener.Close()
     $client.Dispose()
   }
 }

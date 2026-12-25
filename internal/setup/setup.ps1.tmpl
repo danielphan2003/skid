@@ -308,7 +308,37 @@ try {
   }
 }
 
-function Start-SkidAuthProxy([string]$ArgsLine) {
+function Stop-StaleSkidAuthProxy([string]$ScriptPath) {
+  try {
+    $targetNorm = $ScriptPath -replace '/', '\'
+    $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+      Where-Object {
+        $_.ProcessId -ne $PID -and $_.CommandLine -and
+        (($_.CommandLine -replace '/', '\').IndexOf($targetNorm, [StringComparison]::OrdinalIgnoreCase) -ge 0) -and
+        ($_.CommandLine -match '\sserve(\s|$)')
+      })
+    foreach ($p in $procs) {
+      Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    if ($procs.Count -gt 0) {
+      Start-Sleep -Milliseconds 300
+    }
+  } catch {}
+}
+
+function Wait-SkidAuthProxy([int]$Port) {
+  $healthUrl = "http://127.0.0.1:$Port/healthz"
+  for ($i = 0; $i -lt 20; $i++) {
+    try {
+      $resp = Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 -Uri $healthUrl -ErrorAction Stop
+      if ([int]$resp.StatusCode -eq 200) { return $true }
+    } catch {}
+    Start-Sleep -Milliseconds 250
+  }
+  return $false
+}
+
+function Start-SkidAuthProxy([string]$ArgsLine, [string]$ScriptPath, [int]$HealthPort) {
   if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     Write-Warning 'skid setup: skid-auth-proxy scheduled task is only supported on Windows.'
     return $false
@@ -324,7 +354,12 @@ function Start-SkidAuthProxy([string]$ArgsLine) {
       -ExecutionTimeLimit ([TimeSpan]::Zero) -ErrorAction Stop
     Register-ScheduledTask -TaskName 'skid-auth-proxy' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     Stop-ScheduledTask -TaskName 'skid-auth-proxy' -ErrorAction SilentlyContinue | Out-Null
+    Stop-StaleSkidAuthProxy $ScriptPath
     Start-ScheduledTask -TaskName 'skid-auth-proxy' -ErrorAction Stop | Out-Null
+    if (-not (Wait-SkidAuthProxy $HealthPort)) {
+      Write-Warning "skid setup: skid-auth-proxy did not answer on http://127.0.0.1:$HealthPort/healthz (see $configDir\skid\skid-auth-proxy.log)"
+      return $false
+    }
     return $true
   } catch {
     Write-Warning "skid setup: could not register or start skid-auth-proxy: $($_.Exception.Message)"
@@ -346,7 +381,7 @@ if ($t3Installed) {
     $t3Url = 'http://127.0.0.1:8318'
     $key = 'skid-oidc-local'
     $psArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:8318"
-    $proxyReady = Start-SkidAuthProxy $psArgs
+    $proxyReady = Start-SkidAuthProxy $psArgs $oidcAuthScript 8318
     $t3ProxyOk = $proxyReady
   }
   if (-not $t3ProxyOk) {
@@ -484,7 +519,7 @@ if ($fxInstalled) {
     } else {
       "-NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort -Upstream `"$url`" -KeyFile `"$keyFile`""
     }
-    $fxProxyOk = Start-SkidAuthProxy $psArgs
+    $fxProxyOk = Start-SkidAuthProxy $psArgs $oidcAuthScript ([int]$fxPort)
   }
   if (-not $fxProxyOk) {
     Write-Host "  fx:          $fxSettingsPath (unchanged: skid-auth-proxy could not be started)"
