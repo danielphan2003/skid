@@ -16,6 +16,20 @@ $configDir = Join-Path $HOME '.config\skid'
 $tokenFile = Join-Path $configDir 'oidc-tokens.json'
 $accessTokenFile = Join-Path $configDir 'oidc-access-token'
 $machineFile = Join-Path $configDir 'machine.json'
+$proxyLogFile = Join-Path $configDir 'skid-auth-proxy.log'
+$proxyLogMaxBytes = 1048576
+
+function Write-ProxyLog([string]$Message) {
+  $line = "$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')) skid-auth: $Message"
+  try {
+    New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+    if ((Test-Path -LiteralPath $proxyLogFile) -and (Get-Item -LiteralPath $proxyLogFile).Length -ge $proxyLogMaxBytes) {
+      Move-Item -Force -LiteralPath $proxyLogFile -Destination "$proxyLogFile.1"
+    }
+    [IO.File]::AppendAllText($proxyLogFile, $line + "`n", (New-Object Text.UTF8Encoding $false))
+  } catch {}
+  try { [Console]::Error.WriteLine("skid-auth: $Message") } catch {}
+}
 
 function ConvertTo-Base64Url([byte[]]$Bytes) {
   [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
@@ -219,8 +233,15 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
   $prefix = "http://$($BindAddr.TrimEnd('/'))/"
   $listener = New-Object Net.HttpListener
   $listener.Prefixes.Add($prefix)
-  $listener.Start()
-  [Console]::Error.WriteLine("skid-auth: proxy listening on $prefix")
+  try {
+    $listener.Start()
+  } catch {
+    Write-ProxyLog "failed to listen on ${prefix}: $($_.Exception.Message)"
+    $listener.Close()
+    $client.Dispose()
+    throw
+  }
+  Write-ProxyLog "proxy listening on $prefix (log: $proxyLogFile)"
 
   try {
     while ($listener.IsListening) {
@@ -323,6 +344,7 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
           $ctx.Response.Close()
         }
       } catch {
+        Write-ProxyLog "proxy error on $($ctx.Request.HttpMethod) $($ctx.Request.Url.AbsolutePath): $($_.Exception.Message)"
         try {
           $errBytes = [Text.Encoding]::UTF8.GetBytes("skid-auth proxy error: $($_.Exception.Message)`n")
           $ctx.Response.StatusCode = 502
@@ -333,7 +355,11 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
         } catch {}
       }
     }
+  } catch {
+    Write-ProxyLog "proxy fatal error: $($_.Exception.Message)"
+    throw
   } finally {
+    Write-ProxyLog 'proxy stopping'
     $listener.Stop()
     $listener.Close()
     $client.Dispose()

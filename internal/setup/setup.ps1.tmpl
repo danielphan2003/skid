@@ -315,11 +315,15 @@ function Start-SkidAuthProxy([string]$ArgsLine) {
   }
   try {
     $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $ArgsLine -ErrorAction Stop
+    $conhost = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\conhost.exe' } else { 'conhost.exe' }
+    $action = New-ScheduledTaskAction -Execute $conhost -Argument "--headless powershell.exe $ArgsLine" -ErrorAction Stop
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser -ErrorAction Stop
     $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited -ErrorAction Stop
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -ErrorAction Stop
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden `
+      -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+      -ExecutionTimeLimit ([TimeSpan]::Zero) -ErrorAction Stop
     Register-ScheduledTask -TaskName 'skid-auth-proxy' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    Stop-ScheduledTask -TaskName 'skid-auth-proxy' -ErrorAction SilentlyContinue | Out-Null
     Start-ScheduledTask -TaskName 'skid-auth-proxy' -ErrorAction Stop | Out-Null
     return $true
   } catch {
@@ -341,7 +345,7 @@ if ($t3Installed) {
   if ($oidcMode) {
     $t3Url = 'http://127.0.0.1:8318'
     $key = 'skid-oidc-local'
-    $psArgs = "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:8318"
+    $psArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:8318"
     $proxyReady = Start-SkidAuthProxy $psArgs
     $t3ProxyOk = $proxyReady
   }
@@ -476,9 +480,9 @@ if ($fxInstalled) {
   $fxProxyOk = $proxyReady
   if (-not $oidcMode -or -not $t3Installed) {
     $psArgs = if ($oidcMode) {
-      "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort"
+      "-NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort"
     } else {
-      "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort -Upstream `"$url`" -KeyFile `"$keyFile`""
+      "-NoProfile -ExecutionPolicy Bypass -File `"$oidcAuthScript`" serve -Listen 127.0.0.1:$fxPort -Upstream `"$url`" -KeyFile `"$keyFile`""
     }
     $fxProxyOk = Start-SkidAuthProxy $psArgs
   }
