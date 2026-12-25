@@ -22,6 +22,9 @@ $keyFile = Join-Path $configDir 'skid\key'
 $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $codexDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 $opencodeDir = Join-Path $configDir 'opencode'
+$fxDir = if ($env:FX_HOME) { $env:FX_HOME } else { Join-Path $HOME '.fx' }
+$fxSettingsPath = Join-Path $fxDir 'settings.json'
+$fxInstalled = [bool](Get-Command fx -ErrorAction SilentlyContinue)
 
 function Fail([string]$message) { throw "skid setup: $message" }
 # Windows PowerShell 5.1 writes UTF-8 with a BOM, which JSON and TOML readers reject.
@@ -127,6 +130,7 @@ $t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $HOME '.t3
 $t3SettingsPath = Join-Path $t3Home 'userdata\settings.json'
 $t3Installed = (Test-Path -LiteralPath $t3SettingsPath) -and (Get-Item -LiteralPath $t3SettingsPath).Length -gt 0
 $t3Settings = if ($t3Installed) { Read-Json $t3SettingsPath } else { $null }
+$fxSettings = if ($fxInstalled) { Read-Json $fxSettingsPath } else { $null }
 
 function Set-Property($object, [string]$name, $value) {
   if ($object.PSObject.Properties[$name]) { $object.$name = $value } else { $object | Add-Member -NotePropertyName $name -NotePropertyValue $value }
@@ -420,5 +424,35 @@ if ($t3Installed) {
   }
   Remove-Variable key
   Write-Host "  T3 Code:     $t3SettingsPath ($($notes -join '; '))"
+}
+
+# 9. fx, when it is installed: point its gateway endpoint at skid.
+if ($fxInstalled) {
+  $fxUrl = if ($oidcMode) { 'http://127.0.0.1:8318' } else { $url }
+  $fxKey = if ($oidcMode) { 'skid-oidc-local' } else { (Read-Text $keyFile).Trim() }
+  New-Item -ItemType Directory -Force -Path $fxDir | Out-Null
+  $fxKeyPath = Join-Path $fxDir 'skid.key'
+  $fxKeyTmp = "$fxKeyPath.tmp"
+  New-Item -ItemType File -Force -Path $fxKeyTmp | Out-Null
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $null = icacls $fxKeyTmp /inheritance:r /remove:g '*S-1-5-18' '*S-1-5-32-544' /grant:r "*${me}:(R,W,D)"
+    if ($LASTEXITCODE -ne 0) {
+      Remove-Item -Force -LiteralPath $fxKeyTmp
+      Fail 'could not restrict the fx key file to the current user.'
+    }
+  }
+  [IO.File]::WriteAllText($fxKeyTmp, "$fxKey`n", (New-Object Text.UTF8Encoding $false))
+  Move-Item -Force -LiteralPath $fxKeyTmp -Destination $fxKeyPath
+  Remove-Variable fxKey
+  Backup $fxSettingsPath
+  Set-Property $fxSettings 'provider' 'gateway'
+  if ($fxSettings.PSObject.Properties['credential_source']) { $fxSettings.PSObject.Properties.Remove('credential_source') }
+  Set-Property $fxSettings 'gateway_endpoint' ([pscustomobject][ordered]@{
+    base_url = $fxUrl
+    auth     = [pscustomobject][ordered]@{ type = 'bearer'; file = 'skid.key' }
+  })
+  Write-Json $fxSettingsPath $fxSettings
+  Write-Host "  fx:          $fxSettingsPath (gateway $fxUrl)"
 }
 }

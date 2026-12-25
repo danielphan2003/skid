@@ -114,6 +114,146 @@ func TestBashScriptChecksToolsFirst(t *testing.T) {
 	}
 }
 
+func TestBashScriptConfiguresFxOptionally(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	python3, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl not installed")
+	}
+
+	// Start a fake skid server that accepts /v1/models and rejects OIDC config.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/skid/auth/oidc/config":
+			http.NotFound(w, r)
+		case "/v1/models":
+			if r.Header.Get("Authorization") != "Bearer test-skid-key" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case "/v1/skid/key/machine":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv(URLsEnv, srv.URL)
+	script := filepath.Join(t.TempDir(), "setup.sh")
+	if err = os.WriteFile(script, []byte(serveScript(t, "/setup", nil)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	makeBinDir := func(withFx bool) string {
+		dir := t.TempDir()
+		tools := []string{"claude", "codex", "opencode"}
+		if withFx {
+			tools = append(tools, "fx")
+		}
+		for _, tool := range tools {
+			p := filepath.Join(dir, tool)
+			if errW := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); errW != nil {
+				t.Fatal(errW)
+			}
+		}
+		if errS := os.Symlink(python3, filepath.Join(dir, "python3")); errS != nil {
+			t.Fatal(errS)
+		}
+		if errS := os.Symlink(curl, filepath.Join(dir, "curl")); errS != nil {
+			t.Fatal(errS)
+		}
+		return dir
+	}
+
+	// Without fx in PATH: ~/.fx is not created.
+	homeNoFx := t.TempDir()
+	cmd := exec.Command(bash, script)
+	cmd.Env = []string{
+		"HOME=" + homeNoFx,
+		"PATH=" + makeBinDir(false) + ":/usr/bin:/bin",
+		"SKID_API_KEY=test-skid-key",
+		"SKID_AUTH_MODE=key",
+	}
+	if out, errRun := cmd.CombinedOutput(); errRun != nil {
+		t.Fatalf("setup without fx failed: %v\n%s", errRun, out)
+	}
+	if _, errStat := os.Stat(filepath.Join(homeNoFx, ".fx")); !os.IsNotExist(errStat) {
+		t.Fatalf("expected ~/.fx to be absent when fx is not installed, got err=%v", errStat)
+	}
+
+	// With fx in PATH: ~/.fx/skid.key (0600) and settings.json are written cleanly.
+	homeWithFx := t.TempDir()
+	fxDir := filepath.Join(homeWithFx, ".fx")
+	if errMk := os.MkdirAll(fxDir, 0o700); errMk != nil {
+		t.Fatal(errMk)
+	}
+	existing := `{"credential_source": "fx_login", "theme": "dark"}` + "\n"
+	if errW := os.WriteFile(filepath.Join(fxDir, "settings.json"), []byte(existing), 0o600); errW != nil {
+		t.Fatal(errW)
+	}
+	cmd = exec.Command(bash, script)
+	cmd.Env = []string{
+		"HOME=" + homeWithFx,
+		"FX_HOME=" + fxDir,
+		"PATH=" + makeBinDir(true) + ":/usr/bin:/bin",
+		"SKID_API_KEY=test-skid-key",
+		"SKID_AUTH_MODE=key",
+	}
+	out, errRun := cmd.CombinedOutput()
+	if errRun != nil {
+		t.Fatalf("setup with fx failed: %v\n%s", errRun, out)
+	}
+	if !strings.Contains(string(out), "fx:") {
+		t.Fatalf("expected fx summary line, got:\n%s", out)
+	}
+	keyPath := filepath.Join(fxDir, "skid.key")
+	keyInfo, errStat := os.Stat(keyPath)
+	if errStat != nil {
+		t.Fatalf("missing skid.key: %v", errStat)
+	}
+	if perm := keyInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("skid.key perm = %o, want 600", perm)
+	}
+	keyBytes, errRead := os.ReadFile(keyPath)
+	if errRead != nil {
+		t.Fatal(errRead)
+	}
+	if strings.TrimSpace(string(keyBytes)) != "test-skid-key" {
+		t.Fatalf("skid.key = %q, want test-skid-key", string(keyBytes))
+	}
+	settingsBytes, errRead := os.ReadFile(filepath.Join(fxDir, "settings.json"))
+	if errRead != nil {
+		t.Fatal(errRead)
+	}
+	settings := string(settingsBytes)
+	if strings.Contains(settings, "credential_source") {
+		t.Fatalf("expected credential_source removed from settings.json:\n%s", settings)
+	}
+	for _, want := range []string{
+		`"provider": "gateway"`,
+		`"theme": "dark"`,
+		`"base_url": "` + srv.URL + `"`,
+		`"file": "skid.key"`,
+	} {
+		if !strings.Contains(settings, want) {
+			t.Fatalf("settings.json missing %q:\n%s", want, settings)
+		}
+	}
+	if bakBytes, errBak := os.ReadFile(filepath.Join(fxDir, "settings.json.bak-skid")); errBak != nil || string(bakBytes) != existing {
+		t.Fatalf("backup mismatch: err=%v got=%q", errBak, string(bakBytes))
+	}
+}
+
 func firstLines(s string, n int) string {
 	lines := strings.SplitN(s, "\n", n+1)
 	if len(lines) > n {

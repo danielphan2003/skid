@@ -30,6 +30,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/skidusers"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/vercel"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/wstunnel"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
@@ -92,6 +93,10 @@ type Server struct {
 	// management handler
 	mgmt   *managementHandlers.Handler
 	mgmtV8 *managementv8.Handler
+
+	// vercelSvc handles Vercel OAuth device flow and fx gateway proxying.
+	vercelMu  sync.Mutex
+	vercelSvc *vercel.Service
 
 	// pluginHost owns dynamic plugin Management API route dispatch.
 	pluginHost *pluginhost.Host
@@ -523,4 +528,18 @@ func (s *Server) Stop(ctx context.Context) error {
 
 	log.Debug("API server stopped")
 	return nil
+}
+
+func (s *Server) vercelService() *vercel.Service {
+	s.vercelMu.Lock()
+	defer s.vercelMu.Unlock()
+	if s.vercelSvc == nil {
+		s.vercelSvc = vercel.NewService(func() string {
+			if cfg := s.getConfig(); cfg != nil {
+				return cfg.AuthDir
+			}
+			return ""
+		})
+	}
+	return s.vercelSvc
 }

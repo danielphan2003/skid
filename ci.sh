@@ -27,5 +27,6 @@ go test -count=1 -skip '^TestServerResponsesWebsocketReauthorizesEachTurn$' \
   ./internal/config/... \
   ./internal/setup/... \
   ./internal/skidusers/... \
-  ./internal/opencodego/...
+  ./internal/opencodego/... \
+  ./internal/vercel/...
 go test -count=1 -run OpenCodeGo ./internal/runtime/executor/
