@@ -228,8 +228,8 @@ func TestBashScriptConfiguresFxOptionally(t *testing.T) {
 	if errRead != nil {
 		t.Fatal(errRead)
 	}
-	if strings.TrimSpace(string(keyBytes)) != "test-skid-key" {
-		t.Fatalf("skid.key = %q, want test-skid-key", string(keyBytes))
+	if strings.TrimSpace(string(keyBytes)) != "skid-local" {
+		t.Fatalf("skid.key = %q, want skid-local", string(keyBytes))
 	}
 	settingsBytes, errRead := os.ReadFile(filepath.Join(fxDir, "settings.json"))
 	if errRead != nil {
@@ -242,7 +242,7 @@ func TestBashScriptConfiguresFxOptionally(t *testing.T) {
 	for _, want := range []string{
 		`"provider": "gateway"`,
 		`"theme": "dark"`,
-		`"base_url": "` + srv.URL + `"`,
+		`"base_url": "http://127.0.0.1:8318"`,
 		`"file": "skid.key"`,
 	} {
 		if !strings.Contains(settings, want) {

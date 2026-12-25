@@ -446,20 +446,64 @@ print("  T3 Code:     " + path + " (" + "; ".join(notes) + ")")
 PY
 fi
 
-# 9. fx, when it is installed: point its gateway endpoint at skid.
+# 9. fx, when it is installed: fx requires https://ai-gateway.vercel.sh or a
+# loopback HTTP base_url, so point it at the local skid-auth proxy on
+# 127.0.0.1:${oidc_port} in both OIDC and key modes.
 if command -v fx >/dev/null 2>&1; then
-  fx_url="$url"
-  fx_key_override=""
+  if [[ -z ${auth_bin:-} ]]; then
+    auth_bin="${HOME}/.local/bin/skid-auth"
+    mkdir -p "$(dirname "$auth_bin")"
+    cat >"$auth_bin.tmp" <<'SKID_OIDC_PROXY_EOF'
+<% .OIDCProxy %>SKID_OIDC_PROXY_EOF
+    chmod 0755 "$auth_bin.tmp"
+    mv "$auth_bin.tmp" "$auth_bin"
+  fi
   if (( oidc_mode == 1 )); then
-    fx_url="http://127.0.0.1:${oidc_port}"
-    fx_key_override="skid-oidc-local"
-  fi
-  mkdir -p "$fx_dir"
-  if [[ -n $fx_key_override ]]; then
-    printf '%s\n' "$fx_key_override" >"$fx_dir/skid.key.tmp"
+    fx_proxy_args="serve --listen 127.0.0.1:${oidc_port}"
   else
-    cp -- "$keyfile" "$fx_dir/skid.key.tmp"
+    fx_proxy_args="serve --listen 127.0.0.1:${oidc_port} --upstream $url --key-file $keyfile"
   fi
+  if (( oidc_mode == 0 )) || [[ ! -s $t3_settings ]]; then
+    if command -v systemctl >/dev/null 2>&1 && [[ $(uname -s) == Linux ]]; then
+      unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+      mkdir -p "$unit_dir"
+      cat >"$unit_dir/skid-auth.service" <<UNIT
+[Unit]
+Description=skid local proxy for fx and T3 Code
+After=network-online.target
+
+[Service]
+ExecStart=$auth_bin $fx_proxy_args
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+      systemctl --user daemon-reload >/dev/null 2>&1 || true
+      systemctl --user enable --now skid-auth.service >/dev/null 2>&1 || true
+      systemctl --user restart skid-auth.service >/dev/null 2>&1 || true
+    elif [[ $(uname -s) == Darwin ]]; then
+      la_dir="$HOME/Library/LaunchAgents"
+      mkdir -p "$la_dir"
+      la_args=$(python3 -I -c 'import html, shlex, sys; print("".join(f"<string>{html.escape(a)}</string>" for a in [sys.argv[1]] + shlex.split(sys.argv[2])))' "$auth_bin" "$fx_proxy_args")
+      cat >"$la_dir/me.c-137.skid-auth.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>me.c-137.skid-auth</string>
+  <key>ProgramArguments</key><array>$la_args</array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+PLIST
+      launchctl bootout "gui/$(id -u)" "$la_dir/me.c-137.skid-auth.plist" >/dev/null 2>&1 || true
+      launchctl bootstrap "gui/$(id -u)" "$la_dir/me.c-137.skid-auth.plist" >/dev/null 2>&1 || true
+    fi
+  fi
+  fx_url="http://127.0.0.1:${oidc_port}"
+  mkdir -p "$fx_dir"
+  printf '%s\n' "skid-local" >"$fx_dir/skid.key.tmp"
   chmod 0600 "$fx_dir/skid.key.tmp"
   mv "$fx_dir/skid.key.tmp" "$fx_dir/skid.key"
   backup "$fx_settings"
