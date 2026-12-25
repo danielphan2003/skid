@@ -260,8 +260,10 @@ func quotaCooldownProvider(auth *coreauth.Auth) string {
 		return opencodego.ProviderKey
 	}
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	// Codex is left out until usage parsing covers additional model limits and
+	// SIWC token partitions; manual reset and verify paths remain available.
 	switch provider {
-	case "antigravity", "claude", "codex", "xai":
+	case "antigravity", "claude", "xai":
 		return provider
 	default:
 		return ""
@@ -319,6 +321,9 @@ func (h *Handler) reconcileQuotaCooldowns(ctx context.Context, auth *coreauth.Au
 	if h == nil || h.authManager == nil || auth == nil || len(windows) == 0 {
 		return false
 	}
+	if strings.EqualFold(strings.TrimSpace(provider), "codex") {
+		return false
+	}
 	now := time.Now()
 	var credentialQuota bool
 	var modelModels []string
@@ -338,8 +343,12 @@ func (h *Handler) reconcileQuotaCooldowns(ctx context.Context, auth *coreauth.Au
 		if !quotaWindowsAvailable(windows) {
 			return false
 		}
-		if _, _, err := h.authManager.ResetQuota(ctx, auth.ID); err != nil {
+		updated, _, err := h.authManager.ResetQuotaIfCurrent(ctx, auth)
+		if err != nil {
 			log.WithError(err).WithField("provider", provider).Warn("skid quota: failed to release quota cooldown")
+			return false
+		}
+		if updated == nil {
 			return false
 		}
 		log.WithField("provider", provider).WithField("auth_index", auth.Index).Info("skid quota: released quota cooldown after quota observation")
@@ -372,8 +381,12 @@ func (h *Handler) reconcileQuotaCooldowns(ctx context.Context, auth *coreauth.Au
 	if len(models) == 0 {
 		return false
 	}
-	if _, _, err := h.authManager.ResetQuotaModels(ctx, auth.ID, models); err != nil {
+	updated, _, err := h.authManager.ResetQuotaModels(ctx, auth, models)
+	if err != nil {
 		log.WithError(err).WithField("provider", provider).Warn("skid quota: failed to release model quota cooldowns")
+		return false
+	}
+	if updated == nil {
 		return false
 	}
 	log.WithField("provider", provider).WithField("auth_index", auth.Index).WithField("models", models).Info("skid quota: released model quota cooldowns after quota observation")
