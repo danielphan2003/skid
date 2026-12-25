@@ -322,9 +322,13 @@ func (sv *Service) proxyHandler() gin.HandlerFunc {
 					req.Header.Del("X-Goog-Api-Key")
 					req.Header.Del("X-Vercel-Ai-Gateway-Team")
 					req.Header.Set("Authorization", "Bearer "+a.Token)
+					q := req.URL.Query()
+					q.Del("teamId")
 					if a.TeamID != "" {
+						q.Set("teamId", a.TeamID)
 						req.Header.Set("X-Vercel-Ai-Gateway-Team", a.TeamID)
 					}
+					req.URL.RawQuery = q.Encode()
 					if bodyBytes != nil {
 						req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 						req.ContentLength = int64(len(bodyBytes))
