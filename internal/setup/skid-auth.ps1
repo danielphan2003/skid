@@ -44,7 +44,7 @@ function New-RandomBase64Url([int]$NumBytes) {
 
 function Write-PrivateText([string]$Path, [string]$Text) {
   New-Item -ItemType Directory -Force -Path (Split-Path $Path) | Out-Null
-  $tmp = "$Path.tmp"
+  $tmp = "$Path.$PID.$([Guid]::NewGuid().ToString('N').Substring(0, 8)).tmp"
   New-Item -ItemType File -Force -Path $tmp | Out-Null
   if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -160,13 +160,16 @@ function Invoke-Login([string]$BaseUrl) {
   [Console]::Error.WriteLine("skid-auth: signed in and saved tokens to $tokenFile")
 }
 
-function Get-ValidToken([switch]$ForceRefresh) {
+function Get-ValidToken([switch]$ForceRefresh, [string]$FailedToken = '') {
   if (-not (Test-Path -LiteralPath $tokenFile)) {
     throw "skid-auth: not signed in ($tokenFile not found); run 'skid-auth.ps1 login'"
   }
   $data = [IO.File]::ReadAllText($tokenFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   if (-not $ForceRefresh -and $data.access_token -and $now -lt ([int64]$data.expires_at - 60)) {
+    return $data
+  }
+  if ($ForceRefresh -and $FailedToken -and $data.access_token -and [string]$data.access_token -cne $FailedToken) {
     return $data
   }
   if (-not $data.refresh_token) {
@@ -213,6 +216,8 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
   if ($StaticKeyFile -and -not $UpstreamOverride) {
     throw 'skid-auth: -Upstream is required with -KeyFile'
   }
+  # .NET Framework 4.x caps concurrent HTTP connections per host at 2 by default.
+  [System.Net.ServicePointManager]::DefaultConnectionLimit = 64
   Add-Type -AssemblyName System.Net.Http
   $handler = New-Object System.Net.Http.HttpClientHandler
   $handler.AllowAutoRedirect = $false
@@ -229,6 +234,245 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
     'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
     'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length'
   )
+
+  # Share a synchronized state object and locks across a RunspacePool so
+  # streaming responses never block /healthz, /quota, or /v1beta/models.
+  $shared = [hashtable]::Synchronized(@{
+    Client           = $client
+    ConfigDir        = $configDir
+    TokenFile        = $tokenFile
+    AccessTokenFile  = $accessTokenFile
+    MachineFile      = $machineFile
+    ProxyLogFile     = $proxyLogFile
+    ProxyLogMaxBytes = $proxyLogMaxBytes
+    UpstreamOverride = $UpstreamOverride
+    StaticKeyFile    = $StaticKeyFile
+    HopByHop         = $hopByHop
+    RespSkip         = $respSkip
+    LogLock          = New-Object object
+    TokenLock        = New-Object object
+  })
+
+  $pool = [runspacefactory]::CreateRunspacePool(1, 32)
+  $pool.Open()
+  $active = New-Object 'System.Collections.Generic.List[object]'
+
+  $workerScript = {
+    param($Ctx, $State)
+    $ErrorActionPreference = 'Stop'
+
+    function Write-WorkerLog([string]$Message) {
+      $line = "$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')) skid-auth: $Message"
+      $locked = $false
+      try {
+        [System.Threading.Monitor]::Enter($State.LogLock)
+        $locked = $true
+        New-Item -ItemType Directory -Force -Path $State.ConfigDir | Out-Null
+        if ((Test-Path -LiteralPath $State.ProxyLogFile) -and (Get-Item -LiteralPath $State.ProxyLogFile).Length -ge $State.ProxyLogMaxBytes) {
+          Move-Item -Force -LiteralPath $State.ProxyLogFile -Destination "$($State.ProxyLogFile).1"
+        }
+        [IO.File]::AppendAllText($State.ProxyLogFile, $line + "`n", (New-Object Text.UTF8Encoding $false))
+      } catch {} finally {
+        if ($locked) { [System.Threading.Monitor]::Exit($State.LogLock) }
+      }
+      try { [Console]::Error.WriteLine("skid-auth: $Message") } catch {}
+    }
+
+    function Write-WorkerPrivateText([string]$Path, [string]$Text) {
+      New-Item -ItemType Directory -Force -Path (Split-Path $Path) | Out-Null
+      $tmp = "$Path.$PID.$([Guid]::NewGuid().ToString('N').Substring(0, 8)).tmp"
+      New-Item -ItemType File -Force -Path $tmp | Out-Null
+      if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $null = icacls $tmp /inheritance:r /remove:g '*S-1-5-18' '*S-1-5-32-544' /grant:r "*${me}:(R,W,D)"
+        if ($LASTEXITCODE -ne 0) {
+          Remove-Item -Force -LiteralPath $tmp
+          throw "skid-auth: could not restrict $Path to current user"
+        }
+      }
+      [IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding $false))
+      Move-Item -Force -LiteralPath $tmp -Destination $Path
+    }
+
+    function Get-WorkerValidToken([switch]$ForceRefresh, [string]$FailedToken = '') {
+      $locked = $false
+      try {
+        [System.Threading.Monitor]::Enter($State.TokenLock)
+        $locked = $true
+        if (-not (Test-Path -LiteralPath $State.TokenFile)) {
+          throw "skid-auth: not signed in ($($State.TokenFile) not found); run 'skid-auth.ps1 login'"
+        }
+        $data = [IO.File]::ReadAllText($State.TokenFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        if (-not $ForceRefresh -and $data.access_token -and $now -lt ([int64]$data.expires_at - 60)) {
+          return $data
+        }
+        if ($ForceRefresh -and $FailedToken -and $data.access_token -and [string]$data.access_token -cne $FailedToken) {
+          return $data
+        }
+        if (-not $data.refresh_token) {
+          if (-not $ForceRefresh -and $data.access_token -and $now -lt [int64]$data.expires_at) {
+            return $data
+          }
+          throw "skid-auth: access token expired and no refresh token available; run 'skid-auth.ps1 login'"
+        }
+        $tok = Invoke-RestMethod -Method Post -TimeoutSec 15 -Uri $data.token_endpoint -ContentType 'application/x-www-form-urlencoded' -Body @{
+          grant_type    = 'refresh_token'
+          client_id     = $data.client_id
+          refresh_token = $data.refresh_token
+        }
+        $expiresIn = if ($tok.PSObject.Properties['expires_in'] -and $tok.expires_in) { [int64]$tok.expires_in } else { 300 }
+        $data.access_token = [string]$tok.access_token
+        if ($tok.PSObject.Properties['refresh_token'] -and $tok.refresh_token) {
+          $data.refresh_token = [string]$tok.refresh_token
+        }
+        $data.expires_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + $expiresIn
+        Write-WorkerPrivateText $State.TokenFile (($data | ConvertTo-Json -Depth 8) + "`n")
+        if ($data.access_token) {
+          Write-WorkerPrivateText $State.AccessTokenFile ($data.access_token + "`n")
+        }
+        return $data
+      } finally {
+        if ($locked) { [System.Threading.Monitor]::Exit($State.TokenLock) }
+      }
+    }
+
+    function Get-WorkerMachineHeaders {
+      $headers = @{}
+      if (Test-Path -LiteralPath $State.MachineFile) {
+        try {
+          $m = [IO.File]::ReadAllText($State.MachineFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
+          if ($m.PSObject.Properties['id'] -and $m.id) { $headers['X-Skid-Machine-Id'] = [string]$m.id }
+          if ($m.PSObject.Properties['label'] -and $m.label) { $headers['X-Skid-Machine'] = [string]$m.label }
+          if ($m.PSObject.Properties['os'] -and $m.os) { $headers['X-Skid-OS'] = [string]$m.os }
+          if ($m.PSObject.Properties['kind'] -and $m.kind) { $headers['X-Skid-Machine-Kind'] = [string]$m.kind }
+        } catch {}
+      }
+      return $headers
+    }
+
+    try {
+      if ($Ctx.Request.Url.AbsolutePath -eq '/healthz') {
+        $ok = [Text.Encoding]::UTF8.GetBytes("ok`n")
+        $Ctx.Response.StatusCode = 200
+        $Ctx.Response.ContentType = 'text/plain'
+        $Ctx.Response.ContentLength64 = $ok.Length
+        $Ctx.Response.OutputStream.Write($ok, 0, $ok.Length)
+        $Ctx.Response.Close()
+        return
+      }
+
+      $bodyBytes = $null
+      if ($Ctx.Request.HasEntityBody) {
+        $ms = New-Object IO.MemoryStream
+        try {
+          $Ctx.Request.InputStream.CopyTo($ms)
+          $bodyBytes = $ms.ToArray()
+        } finally { $ms.Dispose() }
+      }
+
+      $machineHeaders = Get-WorkerMachineHeaders
+      $resp = $null
+      $lastToken = ''
+      for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        if ($State.StaticKeyFile) {
+          $staticKey = ([IO.File]::ReadAllText($State.StaticKeyFile, (New-Object Text.UTF8Encoding $false))).Trim()
+          if (-not $staticKey) { throw "skid-auth: empty key file: $($State.StaticKeyFile)" }
+          $accessToken = $staticKey
+          $base = $State.UpstreamOverride
+        } else {
+          $tokData = Get-WorkerValidToken -ForceRefresh:($attempt -eq 1) -FailedToken $lastToken
+          $accessToken = [string]$tokData.access_token
+          $lastToken = $accessToken
+          $base = if ($State.UpstreamOverride) { $State.UpstreamOverride } else { [string]$tokData.upstream }
+        }
+        if (-not $base) { throw 'skid-auth: no upstream configured' }
+        $targetUri = $base.TrimEnd('/') + $Ctx.Request.RawUrl
+
+        $reqMsg = New-Object System.Net.Http.HttpRequestMessage (
+          (New-Object System.Net.Http.HttpMethod $Ctx.Request.HttpMethod),
+          $targetUri
+        )
+        if ($null -ne $bodyBytes -and $bodyBytes.Length -gt 0) {
+          $reqMsg.Content = New-Object System.Net.Http.ByteArrayContent (,$bodyBytes)
+          if ($Ctx.Request.ContentType) {
+            $null = $reqMsg.Content.Headers.TryAddWithoutValidation('Content-Type', $Ctx.Request.ContentType)
+          }
+        }
+        foreach ($hk in $Ctx.Request.Headers.AllKeys) {
+          if (-not $hk) { continue }
+          $hl = $hk.ToLowerInvariant()
+          if ($State.HopByHop -contains $hl -or $hl -eq 'content-type') { continue }
+          $hv = $Ctx.Request.Headers[$hk]
+          if (-not $reqMsg.Headers.TryAddWithoutValidation($hk, $hv) -and $null -ne $reqMsg.Content) {
+            $null = $reqMsg.Content.Headers.TryAddWithoutValidation($hk, $hv)
+          }
+        }
+        $null = $reqMsg.Headers.TryAddWithoutValidation('Authorization', "Bearer $accessToken")
+        foreach ($mk in $machineHeaders.Keys) {
+          $null = $reqMsg.Headers.TryAddWithoutValidation($mk, $machineHeaders[$mk])
+        }
+
+        $resp = $State.Client.SendAsync($reqMsg, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+        if ([int]$resp.StatusCode -eq 401 -and $attempt -eq 0 -and -not $State.StaticKeyFile) {
+          $resp.Dispose()
+          $reqMsg.Dispose()
+          continue
+        }
+        $reqMsg.Dispose()
+        break
+      }
+
+      try {
+        $Ctx.Response.StatusCode = [int]$resp.StatusCode
+        foreach ($h in $resp.Headers) {
+          if ($State.RespSkip -contains $h.Key.ToLowerInvariant()) { continue }
+          foreach ($v in $h.Value) {
+            try { $Ctx.Response.AddHeader($h.Key, $v) } catch {}
+          }
+        }
+        foreach ($h in $resp.Content.Headers) {
+          $hl = $h.Key.ToLowerInvariant()
+          if ($State.RespSkip -contains $hl) { continue }
+          if ($hl -eq 'content-type') {
+            $Ctx.Response.ContentType = ($h.Value -join ', ')
+          } else {
+            foreach ($v in $h.Value) {
+              try { $Ctx.Response.AddHeader($h.Key, $v) } catch {}
+            }
+          }
+        }
+        $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+        try {
+          $stream.CopyTo($Ctx.Response.OutputStream)
+        } finally { $stream.Dispose() }
+      } finally {
+        $resp.Dispose()
+        $Ctx.Response.Close()
+      }
+    } catch {
+      Write-WorkerLog "proxy error on $($Ctx.Request.HttpMethod) $($Ctx.Request.Url.AbsolutePath): $($_.Exception.Message)"
+      try {
+        $errBytes = [Text.Encoding]::UTF8.GetBytes("skid-auth proxy error: $($_.Exception.Message)`n")
+        $Ctx.Response.StatusCode = 502
+        $Ctx.Response.ContentType = 'text/plain'
+        $Ctx.Response.ContentLength64 = $errBytes.Length
+        $Ctx.Response.OutputStream.Write($errBytes, 0, $errBytes.Length)
+        $Ctx.Response.Close()
+      } catch {}
+    }
+  }
+
+  function Clear-CompletedWorkers {
+    for ($i = $active.Count - 1; $i -ge 0; $i--) {
+      $job = $active[$i]
+      if ($job.Handle.IsCompleted) {
+        try { $null = $job.PowerShell.EndInvoke($job.Handle) } catch {}
+        try { $job.PowerShell.Dispose() } catch {}
+        $active.RemoveAt($i)
+      }
+    }
+  }
 
   $prefix = "http://$($BindAddr.TrimEnd('/'))/"
   # conhost.exe --headless swallows PowerShell's exit code on Windows, so Task
@@ -257,119 +501,17 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
         Start-Sleep -Seconds $retryDelays[$attemptIdx - 1]
         continue
       }
-      Write-ProxyLog "proxy listening on $prefix (log: $proxyLogFile)"
+      Write-ProxyLog "proxy listening on $prefix (concurrent pool=32, log: $proxyLogFile)"
 
       try {
         while ($listener.IsListening) {
-      $ctx = $listener.GetContext()
-      try {
-        if ($ctx.Request.Url.AbsolutePath -eq '/healthz') {
-          $ok = [Text.Encoding]::UTF8.GetBytes("ok`n")
-          $ctx.Response.StatusCode = 200
-          $ctx.Response.ContentType = 'text/plain'
-          $ctx.Response.ContentLength64 = $ok.Length
-          $ctx.Response.OutputStream.Write($ok, 0, $ok.Length)
-          $ctx.Response.Close()
-          continue
-        }
-
-        $bodyBytes = $null
-        if ($ctx.Request.HasEntityBody) {
-          $ms = New-Object IO.MemoryStream
-          try {
-            $ctx.Request.InputStream.CopyTo($ms)
-            $bodyBytes = $ms.ToArray()
-          } finally { $ms.Dispose() }
-        }
-
-        $machineHeaders = Get-MachineHeaders
-        $resp = $null
-        for ($attempt = 0; $attempt -lt 2; $attempt++) {
-          if ($StaticKeyFile) {
-            $staticKey = ([IO.File]::ReadAllText($StaticKeyFile, (New-Object Text.UTF8Encoding $false))).Trim()
-            if (-not $staticKey) { throw "skid-auth: empty key file: $StaticKeyFile" }
-            $accessToken = $staticKey
-            $base = $UpstreamOverride
-          } else {
-            $tokData = Get-ValidToken -ForceRefresh:($attempt -eq 1)
-            $accessToken = [string]$tokData.access_token
-            $base = if ($UpstreamOverride) { $UpstreamOverride } else { [string]$tokData.upstream }
-          }
-          if (-not $base) { throw 'skid-auth: no upstream configured' }
-          $targetUri = $base.TrimEnd('/') + $ctx.Request.RawUrl
-
-          $reqMsg = New-Object System.Net.Http.HttpRequestMessage (
-            (New-Object System.Net.Http.HttpMethod $ctx.Request.HttpMethod),
-            $targetUri
-          )
-          if ($null -ne $bodyBytes -and $bodyBytes.Length -gt 0) {
-            $reqMsg.Content = New-Object System.Net.Http.ByteArrayContent (,$bodyBytes)
-            if ($ctx.Request.ContentType) {
-              $null = $reqMsg.Content.Headers.TryAddWithoutValidation('Content-Type', $ctx.Request.ContentType)
-            }
-          }
-          foreach ($hk in $ctx.Request.Headers.AllKeys) {
-            if (-not $hk) { continue }
-            $hl = $hk.ToLowerInvariant()
-            if ($hopByHop -contains $hl -or $hl -eq 'content-type') { continue }
-            $hv = $ctx.Request.Headers[$hk]
-            if (-not $reqMsg.Headers.TryAddWithoutValidation($hk, $hv) -and $null -ne $reqMsg.Content) {
-              $null = $reqMsg.Content.Headers.TryAddWithoutValidation($hk, $hv)
-            }
-          }
-          $null = $reqMsg.Headers.TryAddWithoutValidation('Authorization', "Bearer $accessToken")
-          foreach ($mk in $machineHeaders.Keys) {
-            $null = $reqMsg.Headers.TryAddWithoutValidation($mk, $machineHeaders[$mk])
-          }
-
-          $resp = $client.SendAsync($reqMsg, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-          if ([int]$resp.StatusCode -eq 401 -and $attempt -eq 0 -and -not $StaticKeyFile) {
-            $resp.Dispose()
-            $reqMsg.Dispose()
-            continue
-          }
-          $reqMsg.Dispose()
-          break
-        }
-
-        try {
-          $ctx.Response.StatusCode = [int]$resp.StatusCode
-          foreach ($h in $resp.Headers) {
-            if ($respSkip -contains $h.Key.ToLowerInvariant()) { continue }
-            foreach ($v in $h.Value) {
-              try { $ctx.Response.AddHeader($h.Key, $v) } catch {}
-            }
-          }
-          foreach ($h in $resp.Content.Headers) {
-            $hl = $h.Key.ToLowerInvariant()
-            if ($respSkip -contains $hl) { continue }
-            if ($hl -eq 'content-type') {
-              $ctx.Response.ContentType = ($h.Value -join ', ')
-            } else {
-              foreach ($v in $h.Value) {
-                try { $ctx.Response.AddHeader($h.Key, $v) } catch {}
-              }
-            }
-          }
-          $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
-          try {
-            $stream.CopyTo($ctx.Response.OutputStream)
-          } finally { $stream.Dispose() }
-        } finally {
-          $resp.Dispose()
-          $ctx.Response.Close()
-        }
-      } catch {
-        Write-ProxyLog "proxy error on $($ctx.Request.HttpMethod) $($ctx.Request.Url.AbsolutePath): $($_.Exception.Message)"
-        try {
-          $errBytes = [Text.Encoding]::UTF8.GetBytes("skid-auth proxy error: $($_.Exception.Message)`n")
-          $ctx.Response.StatusCode = 502
-          $ctx.Response.ContentType = 'text/plain'
-          $ctx.Response.ContentLength64 = $errBytes.Length
-          $ctx.Response.OutputStream.Write($errBytes, 0, $errBytes.Length)
-          $ctx.Response.Close()
-        } catch {}
-      }
+          Clear-CompletedWorkers
+          $ctx = $listener.GetContext()
+          $ps = [powershell]::Create()
+          $ps.RunspacePool = $pool
+          $null = $ps.AddScript($workerScript).AddArgument($ctx).AddArgument($shared)
+          $handle = $ps.BeginInvoke()
+          $active.Add([pscustomobject]@{ PowerShell = $ps; Handle = $handle })
         }
         break
       } catch {
@@ -388,6 +530,14 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
       }
     }
   } finally {
+    Clear-CompletedWorkers
+    foreach ($job in $active) {
+      try { $job.PowerShell.Stop() } catch {}
+      try { $job.PowerShell.Dispose() } catch {}
+    }
+    $active.Clear()
+    $pool.Close()
+    $pool.Dispose()
     $client.Dispose()
   }
 }

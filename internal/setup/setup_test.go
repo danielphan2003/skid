@@ -267,6 +267,12 @@ func TestWindowsSetupRestartsAndVerifiesProxy(t *testing.T) {
 		"$retryDelays = @(1, 2, 5, 10)",
 		"failed to listen on ${prefix} (attempt $attemptIdx/$maxBindAttempts)",
 		"proxy fatal error (attempt $attemptIdx/$maxBindAttempts)",
+		"DefaultConnectionLimit = 64",
+		"CreateRunspacePool(1, 32)",
+		"[System.Threading.Monitor]::Enter($State.TokenLock)",
+		"[System.Threading.Monitor]::Enter($State.LogLock)",
+		"if ($oidcMode -and $proxyReady)",
+		"Set-Property $p.options 'baseURL' 'http://127.0.0.1:8318/v1'",
 	} {
 		if !strings.Contains(ps, want) {
 			t.Fatalf("setup.ps1 missing %q", want)

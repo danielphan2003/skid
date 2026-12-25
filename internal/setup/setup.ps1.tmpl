@@ -500,6 +500,32 @@ if ($t3Installed) {
   }
 }
 
+# Once the local concurrent OIDC proxy is healthy on 127.0.0.1:8318, route
+# OpenCode's opencode-cliproxy plugin through it so GET /v1/models never hits
+# 401 on token expiry. CLI-only machines (no proxy) keep direct upstream + skid-oidc.
+if ($oidcMode -and $proxyReady) {
+  try {
+    $ocCfg = Read-Json $opencodeConfigPath
+    if ($ocCfg.PSObject.Properties['plugins']) {
+      $ocUpdated = $false
+      foreach ($p in @($ocCfg.plugins)) {
+        if ($p -is [pscustomobject] -and $p.PSObject.Properties['package'] -and $p.package -eq './plugins/skid' -and
+            $p.PSObject.Properties['options'] -and $p.options -is [pscustomobject]) {
+          Set-Property $p.options 'baseURL' 'http://127.0.0.1:8318/v1'
+          Set-Property $p.options 'apiKey' 'skid-oidc-local'
+          $ocUpdated = $true
+        }
+      }
+      if ($ocUpdated) {
+        Write-Json $opencodeConfigPath $ocCfg
+        Write-Host "  OpenCode:    $opencodeConfigPath (plugin routed via http://127.0.0.1:8318/v1)"
+      }
+    }
+  } catch {
+    Write-Warning "skid setup: could not point OpenCode plugin at local proxy: $($_.Exception.Message)"
+  }
+}
+
 # 9. fx, when it is installed: fx requires https://ai-gateway.vercel.sh or a
 # loopback HTTP base_url, so point it at the local skid-auth proxy in both
 # OIDC (127.0.0.1:8318) and key (127.0.0.1:8319) modes.
