@@ -5668,7 +5668,7 @@ func isTOSViolationResultError(err *Error) bool {
 }
 
 func (m *Manager) antigravityRefreshPolicy(auth *Auth) RefreshPolicy {
-	if m == nil || auth == nil || !strings.EqualFold(auth.Provider, "antigravity") {
+	if m == nil || auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
 		return RefreshPolicy{}
 	}
 	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
