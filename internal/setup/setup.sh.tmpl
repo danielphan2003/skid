@@ -409,9 +409,10 @@ def base_url(v):
     return isinstance(v, dict) and v.get("name") == "GOOGLE_GEMINI_BASE_URL"
 env = inst.get("environment") if isinstance(inst.get("environment"), list) else []
 config = inst["config"] if isinstance(inst.get("config"), dict) else {}
-# First pointed at skid when neither gatewayUrl nor legacy GOOGLE_GEMINI_BASE_URL is skid's yet.
+use_gateway = config.get("authMethod") == "gateway"
+# First pointed at skid when neither gatewayUrl nor GOOGLE_GEMINI_BASE_URL is skid's yet.
 first = not (
-    (config.get("authMethod") == "gateway" and config.get("gatewayUrl") == url)
+    (use_gateway and config.get("gatewayUrl") == url)
     or any(base_url(v) and v.get("value") == url for v in env)
 )
 inst["driver"] = "antigravity"
@@ -420,16 +421,22 @@ if first:
     # Turned on when first pointed at skid; a later rerun leaves the switch alone.
     inst["enabled"] = True
 inst["config"] = config
-config["authMethod"] = "gateway"
-config["gatewayUrl"] = url
+if use_gateway:
+    config["gatewayUrl"] = url
+    if any(base_url(v) for v in env):
+        kept = [v for v in env if not base_url(v)]
+        if kept:
+            inst["environment"] = kept
+        else:
+            inst.pop("environment", None)
+else:
+    config["authMethod"] = "gemini-api-key"
+    config.pop("gatewayUrl", None)
+    base_urls = [v for v in env if base_url(v)]
+    if not (len(base_urls) == 1 and base_urls[0].get("value") == url and base_urls[0].get("sensitive") is False):
+        inst["environment"] = [v for v in env if not base_url(v)] + [{"name": "GOOGLE_GEMINI_BASE_URL", "value": url, "sensitive": False}]
 if not current(config.get("apiKey"), f"provider-config-{b64(name)}-{b64('antigravity')}-{b64('apiKey')}"):
     config["apiKey"] = key
-if any(base_url(v) for v in env):
-    kept = [v for v in env if not base_url(v)]
-    if kept:
-        inst["environment"] = kept
-    else:
-        inst.pop("environment", None)
 if json.dumps(inst, sort_keys=True) != before:
     changed = True
 notes.append("Antigravity runs on skid")
