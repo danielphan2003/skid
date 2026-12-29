@@ -121,8 +121,9 @@ websockets for Codex.
     management key (once skid takes that key for the hub; a source is added
     when there is none), adds an HTTP quota source for the user's daily,
     weekly and monthly token windows, and runs T3's Antigravity provider on skid
-    (`authMethod: gateway`, `gatewayUrl`, the key, removing any legacy
-    `GOOGLE_GEMINI_BASE_URL`). T3 moves
+    (`authMethod: gemini-api-key`, the key, `GOOGLE_GEMINI_BASE_URL`; an
+    existing `authMethod: gateway` instance is kept on `gatewayUrl` with any
+    legacy `GOOGLE_GEMINI_BASE_URL` removed). T3 moves
     a key written into `settings.json` into its own secret store; a rerun
     compares the key with that store and changes nothing.
 
