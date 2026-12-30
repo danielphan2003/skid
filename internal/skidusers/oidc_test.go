@@ -296,3 +296,97 @@ func TestOIDCClientTrackingAndDisable(t *testing.T) {
 		t.Fatalf("expected 0 OIDCClients after delete, got %+v", gotUser.OIDCClients)
 	}
 }
+
+func TestOIDCCreateCLIKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	resetOIDCState()
+
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer UseForTest(s)()
+
+	u, err := s.CreateUser(UserPatch{Email: ptr("dec14th@gmail.com"), Name: ptr("dec14th")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp := newMockOIDCProvider(t, u.Email, []string{"skid_users"})
+	t.Setenv(oidcCLIIssuerEnv, idp.URL)
+	t.Setenv(oidcCLIClientIDEnv, "skid-cli")
+	t.Setenv(oidcAdminGroupEnv, "admins")
+
+	engine := gin.New()
+	RegisterRoutes(engine)
+
+	// 1. Invalid token is rejected with 401.
+	badReq := httptest.NewRequest(http.MethodPost, "/v1/skid/auth/oidc/cli-key", bytes.NewReader([]byte(`{}`)))
+	badReq.Header.Set("Authorization", "Bearer bad-token")
+	badReq.Header.Set("Content-Type", "application/json")
+	wBad := httptest.NewRecorder()
+	engine.ServeHTTP(wBad, badReq)
+	if wBad.Code != http.StatusUnauthorized {
+		t.Fatalf("bad token status = %d: %s", wBad.Code, wBad.Body.String())
+	}
+
+	// 2. Valid OIDC token mints a persistent revocable user key with machine metadata.
+	req := httptest.NewRequest(http.MethodPost, "/v1/skid/auth/oidc/cli-key", bytes.NewReader([]byte(`{"label":"DESKTOP-DEC14","kind":"bogus-kind","os":"Windows 11"}`)))
+	req.Header.Set("Authorization", "Bearer oidc-access-token-123")
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("cli-key status = %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Secret string  `json:"secret"`
+		UserID string  `json:"user_id"`
+		Key    KeyView `json:"key"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(resp.Secret, KeyPrefix) || resp.UserID != u.ID {
+		t.Fatalf("unexpected cli-key response: %+v", resp)
+	}
+	if resp.Key.Machine == nil || resp.Key.Machine.Label != "DESKTOP-DEC14" || resp.Key.Machine.Kind != "" || resp.Key.Machine.Source != "detected" {
+		t.Fatalf("unexpected machine metadata: %+v", resp.Key.Machine)
+	}
+	grant, ok, refused := s.Lookup(resp.Secret)
+	if !ok || refused || grant.UserID != u.ID || grant.KeyID != resp.Key.ID {
+		t.Fatalf("Lookup(secret) failed: grant=%+v ok=%v refused=%v", grant, ok, refused)
+	}
+
+	// 3. Disabling the user blocks minting even with a cached OIDC bearer result.
+	disabled := true
+	if _, err := s.UpdateUser(u.ID, UserPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	reqDisabled := httptest.NewRequest(http.MethodPost, "/v1/skid/auth/oidc/cli-key", bytes.NewReader([]byte(`{}`)))
+	reqDisabled.Header.Set("Authorization", "Bearer oidc-access-token-123")
+	reqDisabled.Header.Set("Content-Type", "application/json")
+	wDisabled := httptest.NewRecorder()
+	engine.ServeHTTP(wDisabled, reqDisabled)
+	if wDisabled.Code != http.StatusForbidden {
+		t.Fatalf("disabled user status = %d: %s", wDisabled.Code, wDisabled.Body.String())
+	}
+
+	// 4. Existing key is immediately refused once the user is disabled.
+	_, ok, refused = s.Lookup(resp.Secret)
+	if ok || !refused {
+		t.Fatalf("expected disabled user key to be refused, ok=%v refused=%v", ok, refused)
+	}
+
+	// 5. Admin without a skid-users.json entry gets 403.
+	resetOIDCState()
+	idpAdmin := newMockOIDCProvider(t, "unlisted-admin@c-137.me", []string{"admins"})
+	t.Setenv(oidcCLIIssuerEnv, idpAdmin.URL)
+	reqAdmin := httptest.NewRequest(http.MethodPost, "/v1/skid/auth/oidc/cli-key", bytes.NewReader([]byte(`{}`)))
+	reqAdmin.Header.Set("Authorization", "Bearer oidc-access-token-123")
+	reqAdmin.Header.Set("Content-Type", "application/json")
+	wAdmin := httptest.NewRecorder()
+	engine.ServeHTTP(wAdmin, reqAdmin)
+	if wAdmin.Code != http.StatusForbidden {
+		t.Fatalf("unlisted admin status = %d: %s", wAdmin.Code, wAdmin.Body.String())
+	}
+}

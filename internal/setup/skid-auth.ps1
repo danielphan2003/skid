@@ -60,9 +60,51 @@ function Write-PrivateText([string]$Path, [string]$Text) {
 
 function Save-Tokens($Data) {
   Write-PrivateText $tokenFile (($Data | ConvertTo-Json -Depth 8) + "`n")
-  if ($Data.access_token) {
-    Write-PrivateText $accessTokenFile ($Data.access_token + "`n")
+  $bearer = if ($Data.PSObject.Properties['device_key'] -and $Data.device_key) {
+    [string]$Data.device_key
+  } elseif ($Data.PSObject.Properties['access_token'] -and $Data.access_token) {
+    [string]$Data.access_token
+  } else {
+    ''
   }
+  if ($bearer) {
+    Write-PrivateText $accessTokenFile ($bearer + "`n")
+  }
+}
+
+function Show-AuthNotification([string]$Title, [string]$Body) {
+  Write-ProxyLog "$Title - $Body"
+  if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return }
+  try {
+    $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+    $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+    $tEsc = [Security.SecurityElement]::Escape($Title)
+    $bEsc = [Security.SecurityElement]::Escape($Body)
+    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $xml.LoadXml("<toast><visual><binding template='ToastText02'><text id='1'>$tEsc</text><text id='2'>$bEsc</text></binding></visual></toast>")
+    $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('skid-auth').Show($toast)
+  } catch {}
+}
+
+function Get-MachinePayload {
+  $payload = @{}
+  if (Test-Path -LiteralPath $machineFile) {
+    try {
+      $m = [IO.File]::ReadAllText($machineFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
+      if ($m.PSObject.Properties['id'] -and $m.id) { $payload['id'] = [string]$m.id }
+      if ($m.PSObject.Properties['label'] -and $m.label) { $payload['label'] = [string]$m.label }
+      if ($m.PSObject.Properties['os'] -and $m.os) { $payload['os'] = [string]$m.os }
+      if ($m.PSObject.Properties['kind'] -and $m.kind) { $payload['kind'] = [string]$m.kind }
+    } catch {}
+  }
+  if (-not $payload.ContainsKey('label') -and $env:COMPUTERNAME) {
+    $payload['label'] = [string]$env:COMPUTERNAME
+  }
+  if (-not $payload.ContainsKey('os')) {
+    $payload['os'] = [string][Environment]::OSVersion.VersionString
+  }
+  return $payload
 }
 
 function Invoke-Login([string]$BaseUrl) {
@@ -145,6 +187,48 @@ function Invoke-Login([string]$BaseUrl) {
   }
   if (-not $tok.access_token) { throw 'skid-auth: token endpoint did not return access_token' }
 
+  # Exchange the one-time OIDC token for a persistent, revocable per-machine
+  # skid key so users do not have to re-authenticate when Kanidm's session expires.
+  $deviceResp = $null
+  try {
+    $machineBody = (Get-MachinePayload) | ConvertTo-Json -Compress
+    $deviceResp = Invoke-RestMethod -Method Post -TimeoutSec 15 -Uri "$BaseUrl/v1/skid/auth/oidc/cli-key" `
+      -Headers @{ Authorization = "Bearer $($tok.access_token)" } `
+      -ContentType 'application/json' -Body $machineBody
+  } catch {
+    $status = 0
+    $detail = ''
+    if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {
+      try { $status = [int]$_.Exception.Response.StatusCode } catch {}
+      try {
+        $s = $_.Exception.Response.GetResponseStream()
+        if ($s) {
+          $sr = New-Object IO.StreamReader($s, [Text.Encoding]::UTF8)
+          $detail = $sr.ReadToEnd()
+          $sr.Dispose()
+        }
+      } catch {}
+    }
+    if (-not $detail -and $_.ErrorDetails -and $_.ErrorDetails.Message) {
+      $detail = [string]$_.ErrorDetails.Message
+    }
+    if ($status -ne 404) {
+      $msg = if ($detail) { $detail.Trim() } else { $_.Exception.Message }
+      throw "skid-auth: failed to mint persistent CLI key (HTTP $status): $msg"
+    }
+  }
+  if ($deviceResp -and $deviceResp.PSObject.Properties['secret'] -and $deviceResp.secret) {
+    $keyId = if ($deviceResp.PSObject.Properties['key'] -and $deviceResp.key -and $deviceResp.key.PSObject.Properties['id']) { [string]$deviceResp.key.id } else { '' }
+    Save-Tokens ([pscustomobject]@{
+      auth_mode  = 'device_key'
+      upstream   = $BaseUrl
+      key_id     = $keyId
+      device_key = [string]$deviceResp.secret
+    })
+    [Console]::Error.WriteLine("skid-auth: signed in and saved persistent device key to $tokenFile")
+    return
+  }
+
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   $expiresIn = if ($tok.PSObject.Properties['expires_in'] -and $tok.expires_in) { [int64]$tok.expires_in } else { 300 }
   $refresh = if ($tok.PSObject.Properties['refresh_token'] -and $tok.refresh_token) { [string]$tok.refresh_token } else { '' }
@@ -197,6 +281,14 @@ function Get-ValidToken([switch]$ForceRefresh, [string]$FailedToken = '') {
       throw "skid-auth: not signed in ($tokenFile not found); run 'skid-auth.ps1 login'"
     }
     $data = [IO.File]::ReadAllText($tokenFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
+    if ($data.PSObject.Properties['device_key'] -and $data.device_key) {
+      return [pscustomobject]@{
+        auth_mode    = 'device_key'
+        upstream     = if ($data.PSObject.Properties['upstream']) { [string]$data.upstream } else { '' }
+        device_key   = [string]$data.device_key
+        access_token = [string]$data.device_key
+      }
+    }
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     if (-not $ForceRefresh -and $data.access_token -and $now -lt ([int64]$data.expires_at - 60)) {
       return $data
@@ -223,6 +315,7 @@ function Get-ValidToken([switch]$ForceRefresh, [string]$FailedToken = '') {
       }
       if ($status -eq 400 -or $status -eq 401 -or $_.Exception.Message -match 'invalid_grant|revoked') {
         $up = if ($data.PSObject.Properties['upstream'] -and $data.upstream) { [string]$data.upstream } else { '<skid-url>' }
+        Show-AuthNotification 'skid sign-in required' "Session expired. Run: skid-auth.ps1 login -Upstream $up"
         throw "skid-auth: OIDC refresh token was rejected or revoked (HTTP $status); run 'skid-auth.ps1 login -Upstream $up'"
       }
       throw
@@ -297,6 +390,8 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
     HopByHop         = $hopByHop
     RespSkip         = $respSkip
     LogLock          = New-Object object
+    NotifyLock       = New-Object object
+    NotifyState      = [hashtable]::Synchronized(@{ LastAt = [int64]0 })
     TokenMutexName   = $tokenMutexName
   })
 
@@ -323,6 +418,35 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
         if ($locked) { [System.Threading.Monitor]::Exit($State.LogLock) }
       }
       try { [Console]::Error.WriteLine("skid-auth: $Message") } catch {}
+    }
+
+    function Show-WorkerAuthNotification([string]$Title, [string]$Body) {
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+      $shouldNotify = $false
+      $locked = $false
+      try {
+        [System.Threading.Monitor]::Enter($State.NotifyLock)
+        $locked = $true
+        if (($now - [int64]$State.NotifyState.LastAt) -ge 900) {
+          $State.NotifyState.LastAt = $now
+          $shouldNotify = $true
+        }
+      } finally {
+        if ($locked) { [System.Threading.Monitor]::Exit($State.NotifyLock) }
+      }
+      if (-not $shouldNotify) { return }
+      Write-WorkerLog "$Title - $Body"
+      if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return }
+      try {
+        $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+        $tEsc = [Security.SecurityElement]::Escape($Title)
+        $bEsc = [Security.SecurityElement]::Escape($Body)
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml("<toast><visual><binding template='ToastText02'><text id='1'>$tEsc</text><text id='2'>$bEsc</text></binding></visual></toast>")
+        $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('skid-auth').Show($toast)
+      } catch {}
     }
 
     function Write-WorkerPrivateText([string]$Path, [string]$Text) {
@@ -357,6 +481,14 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
           throw "skid-auth: not signed in ($($State.TokenFile) not found); run 'skid-auth.ps1 login'"
         }
         $data = [IO.File]::ReadAllText($State.TokenFile, (New-Object Text.UTF8Encoding $false)) | ConvertFrom-Json
+        if ($data.PSObject.Properties['device_key'] -and $data.device_key) {
+          return [pscustomobject]@{
+            auth_mode    = 'device_key'
+            upstream     = if ($data.PSObject.Properties['upstream']) { [string]$data.upstream } else { '' }
+            device_key   = [string]$data.device_key
+            access_token = [string]$data.device_key
+          }
+        }
         $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         if (-not $ForceRefresh -and $data.access_token -and $now -lt ([int64]$data.expires_at - 60)) {
           return $data
@@ -383,6 +515,7 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
           }
           if ($status -eq 400 -or $status -eq 401 -or $_.Exception.Message -match 'invalid_grant|revoked') {
             $up = if ($data.PSObject.Properties['upstream'] -and $data.upstream) { [string]$data.upstream } else { '<skid-url>' }
+            Show-WorkerAuthNotification 'skid sign-in required' "Session expired. Run: skid-auth.ps1 login -Upstream $up"
             throw "skid-auth: OIDC refresh token was rejected or revoked (HTTP $status); run 'skid-auth.ps1 login -Upstream $up'"
           }
           throw
@@ -443,6 +576,7 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
       $machineHeaders = Get-WorkerMachineHeaders
       $resp = $null
       $lastToken = ''
+      $isDeviceKey = $false
       for ($attempt = 0; $attempt -lt 2; $attempt++) {
         if ($State.StaticKeyFile) {
           $staticKey = ([IO.File]::ReadAllText($State.StaticKeyFile, (New-Object Text.UTF8Encoding $false))).Trim()
@@ -451,6 +585,7 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
           $base = $State.UpstreamOverride
         } else {
           $tokData = Get-WorkerValidToken -ForceRefresh:($attempt -eq 1) -FailedToken $lastToken
+          $isDeviceKey = ($tokData.PSObject.Properties['device_key'] -and $tokData.device_key)
           $accessToken = [string]$tokData.access_token
           $lastToken = $accessToken
           $base = if ($State.UpstreamOverride) { $State.UpstreamOverride } else { [string]$tokData.upstream }
@@ -483,10 +618,14 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
         }
 
         $resp = $State.Client.SendAsync($reqMsg, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-        if ([int]$resp.StatusCode -eq 401 -and $attempt -eq 0 -and -not $State.StaticKeyFile) {
+        if ([int]$resp.StatusCode -eq 401 -and $attempt -eq 0 -and -not $State.StaticKeyFile -and -not $isDeviceKey) {
           $resp.Dispose()
           $reqMsg.Dispose()
           continue
+        }
+        if ($isDeviceKey -and [int]$resp.StatusCode -eq 401) {
+          $up = $base.TrimEnd('/')
+          Show-WorkerAuthNotification 'skid sign-in required' "Device key was rejected. Run: skid-auth.ps1 login -Upstream $up"
         }
         $reqMsg.Dispose()
         break
@@ -513,6 +652,18 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
         }
         $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
         try {
+          if ($isDeviceKey -and [int]$resp.StatusCode -eq 403) {
+            $peek = New-Object byte[] 1024
+            $n = $stream.Read($peek, 0, $peek.Length)
+            if ($n -gt 0) {
+              $text = [Text.Encoding]::UTF8.GetString($peek, 0, $n)
+              if ($text -match 'API key disabled') {
+                $up = $base.TrimEnd('/')
+                Show-WorkerAuthNotification 'skid access denied' "Device key is disabled. Run: skid-auth.ps1 login -Upstream $up"
+              }
+              $Ctx.Response.OutputStream.Write($peek, 0, $n)
+            }
+          }
           $stream.CopyTo($Ctx.Response.OutputStream)
         } finally { $stream.Dispose() }
       } finally {

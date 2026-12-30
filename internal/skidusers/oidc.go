@@ -524,6 +524,76 @@ func oidcExchangeHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"mode": "account", "session": entry.session, "user": s.userView(*entry.user)})
 }
 
+// oidcCreateCLIKey exchanges a verified OIDC CLI Bearer token for a persistent,
+// revocable per-machine user API key so CLI clients only log in once.
+func oidcCreateCLIKey(c *gin.Context) {
+	s := storeOr503(c)
+	if s == nil {
+		return
+	}
+	token := bearer(c.GetHeader("Authorization"))
+	principal, ok, refused := VerifyOIDCBearer(c.Request.Context(), token)
+	switch {
+	case !ok && refused:
+		c.JSON(http.StatusForbidden, gin.H{"error": "account is disabled or not permitted"})
+		return
+	case !ok:
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid OIDC token"})
+		return
+	case strings.HasPrefix(principal, OIDCAdminPrincipalPrefix):
+		c.JSON(http.StatusForbidden, gin.H{"error": "no skid user account found for this email; ask an admin to add you in skid"})
+		return
+	}
+	userID := strings.TrimPrefix(principal, OIDCPrincipalPrefix)
+	u, err := s.User(userID)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	if u.Disabled {
+		c.JSON(http.StatusForbidden, gin.H{"error": "account is disabled"})
+		return
+	}
+	if !keysPerUserHour.allow(userID, time.Now()) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many new keys, try again later"})
+		return
+	}
+	var body struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+		Kind  string `json:"kind"`
+		OS    string `json:"os"`
+	}
+	if c.Request.Body != nil {
+		if errBind := c.ShouldBindJSON(&body); errBind != nil && !errors.Is(errBind, io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+			return
+		}
+	}
+	label := cleanText(body.Label, maxLabelLength)
+	if label == "" {
+		label = "CLI device"
+	}
+	kind := strings.TrimSpace(body.Kind)
+	if !slices.Contains(MachineKinds, kind) {
+		kind = ""
+	}
+	patch := KeyPatch{
+		Name:    &label,
+		Machine: &Machine{Label: label, Kind: kind, Source: "detected"},
+	}
+	k, secret, err := s.CreateKey(userID, patch)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"key":     s.keyView(k),
+		"secret":  secret,
+		"user_id": userID,
+	})
+}
+
 // VerifyOIDCBearer validates an OIDC access token presented on an LLM API route
 // against the configured CLI OIDC issuer's userinfo endpoint (with short TTL caching).
 func VerifyOIDCBearer(ctx context.Context, token string) (principal string, ok, refused bool) {

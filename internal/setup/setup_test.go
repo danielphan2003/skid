@@ -272,6 +272,10 @@ func TestWindowsSetupRestartsAndVerifiesProxy(t *testing.T) {
 		"Local\\skid-oidc-token-",
 		"AbandonedMutexException",
 		"OIDC refresh token was rejected or revoked",
+		"/v1/skid/auth/oidc/cli-key",
+		"device_key",
+		"function Show-AuthNotification",
+		"function Show-WorkerAuthNotification",
 		"[System.Threading.Monitor]::Enter($State.LogLock)",
 		"if ($oidcMode -and $proxyReady)",
 		"Set-Property $p.options 'baseURL' 'http://127.0.0.1:8318/v1'",
@@ -286,6 +290,9 @@ func TestWindowsSetupRestartsAndVerifiesProxy(t *testing.T) {
 	for _, want := range []string{
 		"fcntl.flock(fd, fcntl.LOCK_EX)",
 		"OIDC refresh token was rejected or revoked",
+		"/v1/skid/auth/oidc/cli-key",
+		"device_key",
+		"def notify_reauth",
 	} {
 		if !strings.Contains(bash, want) {
 			t.Fatalf("setup.sh missing %q", want)

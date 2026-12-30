@@ -19,6 +19,9 @@ interface MachineInfo {
 }
 
 interface TokenData {
+  auth_mode?: string;
+  device_key?: string;
+  key_id?: string;
   upstream?: string;
   issuer?: string;
   client_id?: string;
@@ -116,6 +119,9 @@ async function refreshTokens(data: TokenData): Promise<string | undefined> {
 async function getAccessToken(forceRefresh = false): Promise<string | undefined> {
   const data = readTokens();
   if (!data) return undefined;
+  if (data.device_key) {
+    return data.device_key;
+  }
   const now = Date.now() / 1000;
   if (!forceRefresh && data.access_token && typeof data.expires_at === "number" && now < data.expires_at - 60) {
     return data.access_token;

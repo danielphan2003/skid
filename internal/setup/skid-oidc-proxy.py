@@ -161,8 +161,63 @@ def save_tokens(data: dict) -> None:
     if os.name != "nt":
         os.chmod(CONFIG_DIR, 0o700)
     _write_private(TOKEN_FILE, json.dumps(data, indent=2) + "\n")
-    if data.get("access_token"):
-        _write_private(ACCESS_TOKEN_FILE, data["access_token"] + "\n")
+    bearer = data.get("device_key") or data.get("access_token")
+    if bearer:
+        _write_private(ACCESS_TOKEN_FILE, bearer + "\n")
+
+
+_notify_lock = threading.Lock()
+_last_notify_at = 0.0
+_NOTIFY_COOLDOWN_SECONDS = 900.0
+
+
+def notify_reauth(title: str, message: str) -> None:
+    global _last_notify_at
+    now = time.time()
+    with _notify_lock:
+        if now - _last_notify_at < _NOTIFY_COOLDOWN_SECONDS:
+            return
+        _last_notify_at = now
+    print(f"skid-oidc-proxy: {title}: {message}", file=sys.stderr)
+    try:
+        if sys.platform == "darwin":
+            safe_t = title.replace("\\", "\\\\").replace('"', '\\"')
+            safe_m = message.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.Popen(
+                ["osascript", "-e", f'display notification "{safe_m}" with title "{safe_t}"'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif os.name != "nt":
+            subprocess.Popen(
+                ["notify-send", "-a", "skid-auth", title, message],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except OSError:
+        pass
+
+
+def exchange_cli_key(upstream: str, access_token: str) -> dict | None:
+    info = load_machine_info()
+    req = urllib.request.Request(
+        upstream.rstrip("/") + "/v1/skid/auth/oidc/cli-key",
+        data=json.dumps(info).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+            "User-Agent": f"skid-auth/1 ({platform.system()} {platform.machine()})",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        body = exc.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"failed to mint persistent CLI key (HTTP {exc.code}): {body or exc.reason}") from exc
 
 
 def load_tokens() -> dict:
@@ -264,6 +319,18 @@ def cmd_login(upstream: str) -> None:
     if not tok.get("access_token"):
         raise RuntimeError("token endpoint did not return access_token")
 
+    device_resp = exchange_cli_key(meta["upstream"], tok["access_token"])
+    if device_resp and device_resp.get("secret"):
+        key_obj = device_resp.get("key") or {}
+        save_tokens({
+            "auth_mode": "device_key",
+            "upstream": meta["upstream"],
+            "key_id": key_obj.get("id", ""),
+            "device_key": device_resp["secret"],
+        })
+        print("skid-oidc-proxy: signed in and saved persistent device key to", TOKEN_FILE, file=sys.stderr)
+        return
+
     now = time.time()
     save_tokens({
         "upstream": meta["upstream"],
@@ -286,6 +353,8 @@ class TokenManager:
     def get_token(self, force_refresh: bool = False, failed_token: str = "") -> tuple[str, str]:
         with self._lock, token_file_lock():
             self._data = load_tokens()
+            if self._data.get("device_key"):
+                return self._data["device_key"], self._data["upstream"]
             now = time.time()
             if not force_refresh and self._data.get("access_token") and now < float(self._data.get("expires_at", 0)) - 60:
                 return self._data["access_token"], self._data["upstream"]
@@ -305,6 +374,7 @@ class TokenManager:
             except urllib.error.HTTPError as exc:
                 if exc.code in (400, 401):
                     up = self._data.get("upstream") or "<skid-url>"
+                    notify_reauth("skid sign-in required", f"Session expired. Run: skid-auth login --upstream {up}")
                     raise RuntimeError(f"OIDC refresh token was rejected or revoked (HTTP {exc.code}); run 'skid-auth login --upstream {up}'") from exc
                 raise
             self._data["access_token"] = tok["access_token"]
@@ -409,10 +479,17 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                     self.wfile.write(err)
                     return
 
-                if resp.status == 401 and attempt == 0 and getattr(tokens, "refreshable", True):
+                is_device_key = getattr(tokens, "refreshable", True) and access_token.startswith("sk-skid-u-")
+                if resp.status == 401 and attempt == 0 and getattr(tokens, "refreshable", True) and not is_device_key:
                     resp.read()
                     conn.close()
                     continue
+                if is_device_key and resp.status == 401:
+                    up = (upstream_override or saved_upstream).rstrip("/")
+                    notify_reauth(
+                        "skid sign-in required",
+                        f"Device key was rejected. Run: skid-auth login --upstream {up}",
+                    )
 
                 self.send_response(resp.status, resp.reason)
                 has_len = False
@@ -432,10 +509,19 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                 self.end_headers()
 
                 try:
+                    checked_403 = False
                     while True:
                         chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(8192)
                         if not chunk:
                             break
+                        if is_device_key and resp.status == 403 and not checked_403:
+                            checked_403 = True
+                            if b"API key disabled" in chunk[:1024]:
+                                up = (upstream_override or saved_upstream).rstrip("/")
+                                notify_reauth(
+                                    "skid access denied",
+                                    f"Device key is disabled. Run: skid-auth login --upstream {up}",
+                                )
                         if is_chunked and not has_len:
                             self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
                         else:
