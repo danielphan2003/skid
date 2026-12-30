@@ -220,6 +220,7 @@ func RegisterRoutes(engine *gin.Engine) {
 	g.GET("/auth/oidc/start", oidcStartHandler)
 	g.GET("/auth/oidc/callback", oidcCallbackHandler)
 	g.POST("/auth/oidc/exchange", oidcExchangeHandler)
+	g.POST("/auth/oidc/cli-key", oidcCreateCLIKey)
 	g.PUT("/key/machine", reportMachine)
 	g.PUT("/oidc/machine", reportOIDCMachine)
 

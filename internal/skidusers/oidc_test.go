@@ -296,3 +296,133 @@ func TestOIDCClientTrackingAndDisable(t *testing.T) {
 		t.Fatalf("expected 0 OIDCClients after delete, got %+v", gotUser.OIDCClients)
 	}
 }
+
+func TestOIDCCreateCLIKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	resetOIDCState()
+	cliKeysPerIPHour = newLimiter(20, time.Hour)
+
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer UseForTest(s)()
+
+	u, err := s.CreateUser(UserPatch{Email: ptr("dec14th@gmail.com"), Name: ptr("dec14th")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp := newMockOIDCProvider(t, u.Email, []string{"skid_users"})
+	t.Setenv(oidcCLIIssuerEnv, idp.URL)
+	t.Setenv(oidcCLIClientIDEnv, "skid-cli")
+	t.Setenv(oidcAdminGroupEnv, "admins")
+
+	engine := gin.New()
+	RegisterRoutes(engine)
+
+	postCLIKey := func(payload string, bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/skid/auth/oidc/cli-key", bytes.NewReader([]byte(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Bearer-only replay without PKCE code/verifier is rejected.
+	if w := postCLIKey(`{}`, "oidc-access-token-123"); w.Code != http.StatusBadRequest {
+		t.Fatalf("bearer-only status = %d", w.Code)
+	}
+
+	// 2. Non-loopback redirect_uri is rejected.
+	if w := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"https://evil.example/callback"}`, ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("non-loopback redirect status = %d", w.Code)
+	}
+
+	// 3. Invalid authorization code is rejected with 401.
+	if w := postCLIKey(`{"code":"bad-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback"}`, ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("bad code status = %d", w.Code)
+	}
+
+	// 4. Clearing CLI client ID disables issuance.
+	t.Setenv(oidcCLIClientIDEnv, "")
+	if w := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback"}`, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("disabled cli client_id status = %d", w.Code)
+	}
+	t.Setenv(oidcCLIClientIDEnv, "skid-cli")
+
+	// 5. Valid PKCE exchange mints a persistent revocable key with detected machine metadata atomically.
+	w := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback","id":"m_dec14","label":"DESKTOP-DEC14","kind":"bogus-kind","os":"Windows 11"}`, "")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("cli-key status = %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Secret string  `json:"secret"`
+		UserID string  `json:"user_id"`
+		Key    KeyView `json:"key"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(resp.Secret, KeyPrefix) || resp.UserID != u.ID {
+		t.Fatalf("unexpected cli-key metadata: user_id=%q key_id=%q has_prefix=%v", resp.UserID, resp.Key.ID, strings.HasPrefix(resp.Secret, KeyPrefix))
+	}
+	if resp.Key.Machine == nil || resp.Key.Machine.Label != "DESKTOP-DEC14" || resp.Key.Machine.Kind != "" || resp.Key.Machine.Source != "detected" {
+		t.Fatalf("unexpected machine metadata: %+v", resp.Key.Machine)
+	}
+	grant, ok, refused := s.Lookup(resp.Secret)
+	if !ok || refused || grant.UserID != u.ID || grant.KeyID != resp.Key.ID {
+		t.Fatalf("Lookup failed: user=%q key=%q ok=%v refused=%v", grant.UserID, grant.KeyID, ok, refused)
+	}
+
+	// 6. Disabling the associated OIDC client refuses both the existing key and re-issuance.
+	disabled := true
+	if _, err := s.UpdateOIDCClient(u.ID, "m_dec14", OIDCClientPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, refused := s.Lookup(resp.Secret); ok || !refused {
+		t.Fatalf("expected disabled OIDC client's key to be refused, ok=%v refused=%v", ok, refused)
+	}
+	if wDisabledClient := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback","id":"m_dec14","label":"DESKTOP-DEC14","os":"Windows 11"}`, ""); wDisabledClient.Code != http.StatusForbidden {
+		t.Fatalf("disabled OIDC client issuance status = %d", wDisabledClient.Code)
+	}
+
+	// 6b. Deleting the disabled OIDC client permanently revokes its associated key (never reactivates it).
+	if err := s.DeleteOIDCClient(u.ID, "m_dec14"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, refused := s.Lookup(resp.Secret); ok || !refused {
+		t.Fatalf("expected deleted OIDC client's key to stay refused, ok=%v refused=%v", ok, refused)
+	}
+
+	// 7. Re-mint on a fresh client ID, then disabling the user blocks both minting and existing key.
+	w2 := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback","id":"m_dec14_new"}`, "")
+	if w2.Code != http.StatusCreated {
+		t.Fatalf("re-mint status = %d: %s", w2.Code, w2.Body.String())
+	}
+	var resp2 struct {
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal(w2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateUser(u.ID, UserPatch{Disabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	if wDisabled := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback","id":"m_dec14_new"}`, ""); wDisabled.Code != http.StatusForbidden {
+		t.Fatalf("disabled user status = %d", wDisabled.Code)
+	}
+	if _, ok, refused := s.Lookup(resp2.Secret); ok || !refused {
+		t.Fatalf("expected disabled user key to be refused, ok=%v refused=%v", ok, refused)
+	}
+
+	// 8. Admin without a skid-users.json entry gets 403.
+	resetOIDCState()
+	idpAdmin := newMockOIDCProvider(t, "unlisted-admin@c-137.me", []string{"admins"})
+	t.Setenv(oidcCLIIssuerEnv, idpAdmin.URL)
+	if wAdmin := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback"}`, ""); wAdmin.Code != http.StatusForbidden {
+		t.Fatalf("unlisted admin status = %d", wAdmin.Code)
+	}
+}

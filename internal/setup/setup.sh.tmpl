@@ -59,7 +59,74 @@ if (( oidc_mode == 1 )); then
   chmod 0755 "$auth_bin.tmp"
   mv "$auth_bin.tmp" "$auth_bin"
 
-  if [[ ! -s $config/skid/oidc-tokens.json ]] || ! "$auth_bin" token >/dev/null 2>&1; then
+  # Ensure machine metadata exists before login so cli-key records this device's real identity.
+  mkdir -p "$config/skid"
+  python3 -I - "$config/skid" <<'PY' >/dev/null 2>&1 || true
+import json, os, platform, re, secrets, subprocess, sys
+skid_dir = sys.argv[1]
+def run(*cmd):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() if out.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+def read(path):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return ""
+def apple(name):
+    n = re.sub(r"\s+", "", name.lower())
+    for prefix, kind in (("macmini", "mac-mini"), ("macstudio", "mac-studio"), ("macbook", "laptop"), ("imac", "desktop"), ("macpro", "desktop")):
+        if n.startswith(prefix):
+            return kind
+    return ""
+label = kind = os_name = ""
+if platform.system() == "Darwin":
+    label = run("scutil", "--get", "ComputerName")
+    m = re.search(r'"product-name"\s*=\s*<"([^"]+)">', run("ioreg", "-rd1", "-n", "product"))
+    kind = apple(m.group(1) if m else "") or apple(run("sysctl", "-n", "hw.model"))
+    ver = run("sw_vers", "-productVersion")
+    os_name = f"macOS {ver}".strip() if ver else "macOS"
+else:
+    m = re.search(r'^PRETTY_HOSTNAME=(.*)$', read("/etc/machine-info"), re.M)
+    label = (m.group(1).strip().strip('"\'') if m else "") or run("hostnamectl", "--pretty")
+    om = re.search(r'^PRETTY_NAME=(.*)$', read("/etc/os-release"), re.M)
+    os_name = (om.group(1).strip().strip('"\'') if om else "") or f"{platform.system()} {platform.release()}".strip()
+    if "microsoft" in read("/proc/sys/kernel/osrelease").lower():
+        kind = "linux"
+    else:
+        dmi = "/sys/class/dmi/id/"
+        vendor = (read(dmi + "sys_vendor") + " " + read(dmi + "product_name")).lower()
+        markers = ("qemu", "kvm", "bochs", "vmware", "virtualbox", "innotek", "xen", "parallels", "amazon ec2",
+                   "google compute engine", "digitalocean", "hetzner", "linode", "vultr", "scaleway", "openstack", "cloud", "virtual machine")
+        chassis = {**dict.fromkeys(["3", "4", "5", "6", "7", "13", "15", "16", "35"], "desktop"),
+                   **dict.fromkeys(["8", "9", "10", "14", "31", "32"], "laptop"),
+                   **dict.fromkeys(["17", "18", "19", "20", "21", "22", "23", "24", "28"], "server")}
+        if any(mk in vendor for mk in markers):
+            kind = "cloud"
+        else:
+            kind = apple(read(dmi + "product_name")) or chassis.get(read(dmi + "chassis_type"), "")
+label = label or platform.node()
+id_path = os.path.join(skid_dir, "machine-id")
+machine_id = read(id_path)
+if not machine_id:
+    machine_id = "m_" + secrets.token_hex(8)
+    with open(id_path, "w") as f:
+        f.write(machine_id + "\n")
+    os.chmod(id_path, 0o600)
+info = {"id": machine_id[:80], "label": label[:80], "kind": kind, "os": os_name[:80]}
+with open(os.path.join(skid_dir, "machine.json"), "w") as f:
+    json.dump(info, f)
+    f.write("\n")
+os.chmod(os.path.join(skid_dir, "machine.json"), 0o600)
+PY
+
+  has_device_key=0
+  if [[ -s $config/skid/oidc-tokens.json ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if str(d.get("device_key","")).startswith("sk-skid-u-") else 1)' "$config/skid/oidc-tokens.json" 2>/dev/null; then
+    has_device_key=1
+  fi
+  if [[ ! -s $config/skid/oidc-tokens.json ]] || (( has_device_key == 0 )) || ! "$auth_bin" token >/dev/null 2>&1; then
     "$auth_bin" login --upstream "$oidc_upstream"
   fi
 
@@ -280,7 +347,7 @@ print(json.dumps(info))
 PY
 )
 machine_endpoint="$url/v1/skid/key/machine"
-if [[ $oidc_mode == 1 ]]; then
+if [[ $oidc_mode == 1 ]] && ! python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if str(d.get("device_key","")).startswith("sk-skid-u-") else 1)' "$config/skid/oidc-tokens.json" 2>/dev/null; then
   machine_endpoint="$url/v1/skid/oidc/machine"
 fi
 reported=$(printf '%s' "$machine" | curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 20 -X PUT \
@@ -318,6 +385,7 @@ WantedBy=default.target
 UNIT
       systemctl --user daemon-reload >/dev/null 2>&1 || true
       systemctl --user enable --now skid-auth.service >/dev/null 2>&1 || true
+      systemctl --user restart skid-auth.service >/dev/null 2>&1 || true
     elif [[ $(uname -s) == Darwin ]]; then
       la_dir="$HOME/Library/LaunchAgents"
       mkdir -p "$la_dir"

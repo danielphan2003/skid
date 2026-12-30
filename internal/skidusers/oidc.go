@@ -524,6 +524,156 @@ func oidcExchangeHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"mode": "account", "session": entry.session, "user": s.userView(*entry.user)})
 }
 
+var cliKeysPerIPHour = newLimiter(20, time.Hour)
+
+func isLoopbackCallbackURI(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Path != "/callback" {
+		return false
+	}
+	host := u.Hostname()
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// oidcCreateCLIKey completes a fresh OIDC PKCE authorization-code exchange on
+// the server and issues a persistent, revocable per-machine user API key.
+// Requiring the unconsumed code + code_verifier prevents replaying cached
+// bearer tokens or minting keys through loopback proxies.
+func oidcCreateCLIKey(c *gin.Context) {
+	cfg := loadOIDCConfig()
+	if !cfg.cliEnabled() {
+		c.JSON(http.StatusForbidden, gin.H{"error": "OIDC CLI login is not configured"})
+		return
+	}
+	if !cliKeysPerIPHour.allow(c.ClientIP(), time.Now()) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many key exchange requests, try again later"})
+		return
+	}
+	s := storeOr503(c)
+	if s == nil {
+		return
+	}
+	var body struct {
+		Code         string `json:"code"`
+		CodeVerifier string `json:"code_verifier"`
+		RedirectURI  string `json:"redirect_uri"`
+		ID           string `json:"id"`
+		Label        string `json:"label"`
+		Kind         string `json:"kind"`
+		OS           string `json:"os"`
+	}
+	if errBind := c.ShouldBindJSON(&body); errBind != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	code := strings.TrimSpace(body.Code)
+	verifier := strings.TrimSpace(body.CodeVerifier)
+	redirectURI := strings.TrimSpace(body.RedirectURI)
+	if code == "" || verifier == "" || !isLoopbackCallbackURI(redirectURI) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "code, code_verifier, and loopback redirect_uri are required"})
+		return
+	}
+
+	doc, err := discoverOIDC(c.Request.Context(), cfg.CLIIssuer)
+	if err != nil {
+		log.WithError(err).Warn("skid oidc: discovery failed in cli-key")
+		c.JSON(http.StatusBadGateway, gin.H{"error": "OIDC provider unavailable"})
+		return
+	}
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("client_id", cfg.CLIClientID)
+	form.Set("code", code)
+	form.Set("redirect_uri", redirectURI)
+	form.Set("code_verifier", verifier)
+	tokenReq, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, doc.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokenResp, err := oidcHTTPClient.Do(tokenReq)
+	if err != nil {
+		log.WithError(err).Warn("skid oidc: cli-key token exchange failed")
+		c.JSON(http.StatusBadGateway, gin.H{"error": "OIDC token exchange failed"})
+		return
+	}
+	defer tokenResp.Body.Close()
+	if tokenResp.StatusCode != http.StatusOK {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid OIDC authorization code"})
+		return
+	}
+	var tokenBody struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(tokenResp.Body, 64<<10)).Decode(&tokenBody); err != nil || tokenBody.AccessToken == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid OIDC token response"})
+		return
+	}
+
+	// Always validate directly against userinfo (never use the inference cache).
+	info, err := fetchOIDCUserinfo(c.Request.Context(), doc.UserinfoEndpoint, tokenBody.AccessToken)
+	if err != nil || (info.Sub == "" && info.Email == "") {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid OIDC token"})
+		return
+	}
+	email, err := NormalizeEmail(info.Email)
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": "OIDC account did not provide a valid email"})
+		return
+	}
+	u, found := s.UserByEmail(email)
+	if !found {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no skid user account found for this email; ask an admin to add you in skid"})
+		return
+	}
+	if u.Disabled {
+		c.JSON(http.StatusForbidden, gin.H{"error": "account is disabled"})
+		return
+	}
+	if !keysPerUserHour.allow(u.ID, time.Now()) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many new keys, try again later"})
+		return
+	}
+
+	label := cleanText(body.Label, maxLabelLength)
+	if label == "" {
+		label = "CLI device"
+	}
+	kind := strings.TrimSpace(body.Kind)
+	if !slices.Contains(MachineKinds, kind) {
+		kind = ""
+	}
+	ip := requestClientIP(c.Request)
+	ua := strings.TrimSpace(c.Request.UserAgent())
+	osName := strings.TrimSpace(body.OS)
+	if osName == "" {
+		osName = inferOSFromUA(ua)
+	}
+	clientID := cleanText(body.ID, maxLabelLength)
+	if clientID == "" {
+		clientID = "oidc-" + Hash(label+"|"+osName+"|"+ip)[:12]
+	}
+	if s.RecordOIDCClient(u.ID, clientID, label, kind, osName, ip, ua) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "OIDC client disabled"})
+		return
+	}
+
+	k, secret, err := s.CreateKeyWithDetectedMachine(u.ID, KeyPatch{Name: &label}, Machine{Label: label, Kind: kind}, clientID)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"key":     s.keyView(k),
+		"secret":  secret,
+		"user_id": u.ID,
+	})
+}
+
 // VerifyOIDCBearer validates an OIDC access token presented on an LLM API route
 // against the configured CLI OIDC issuer's userinfo endpoint (with short TTL caching).
 func VerifyOIDCBearer(ctx context.Context, token string) (principal string, ok, refused bool) {
