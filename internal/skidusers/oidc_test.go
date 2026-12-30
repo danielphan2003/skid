@@ -389,18 +389,32 @@ func TestOIDCCreateCLIKey(t *testing.T) {
 		t.Fatalf("disabled OIDC client issuance status = %d", wDisabledClient.Code)
 	}
 
-	// 7. Re-enabling client and disabling user blocks both minting and existing key.
-	enabled := false
-	if _, err := s.UpdateOIDCClient(u.ID, "m_dec14", OIDCClientPatch{Disabled: &enabled}); err != nil {
+	// 6b. Deleting the disabled OIDC client permanently revokes its associated key (never reactivates it).
+	if err := s.DeleteOIDCClient(u.ID, "m_dec14"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, refused := s.Lookup(resp.Secret); ok || !refused {
+		t.Fatalf("expected deleted OIDC client's key to stay refused, ok=%v refused=%v", ok, refused)
+	}
+
+	// 7. Re-mint on a fresh client ID, then disabling the user blocks both minting and existing key.
+	w2 := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback","id":"m_dec14_new"}`, "")
+	if w2.Code != http.StatusCreated {
+		t.Fatalf("re-mint status = %d: %s", w2.Code, w2.Body.String())
+	}
+	var resp2 struct {
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal(w2.Body.Bytes(), &resp2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UpdateUser(u.ID, UserPatch{Disabled: &disabled}); err != nil {
 		t.Fatal(err)
 	}
-	if wDisabled := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback","id":"m_dec14"}`, ""); wDisabled.Code != http.StatusForbidden {
+	if wDisabled := postCLIKey(`{"code":"good-code","code_verifier":"v123","redirect_uri":"http://127.0.0.1:43210/callback","id":"m_dec14_new"}`, ""); wDisabled.Code != http.StatusForbidden {
 		t.Fatalf("disabled user status = %d", wDisabled.Code)
 	}
-	if _, ok, refused := s.Lookup(resp.Secret); ok || !refused {
+	if _, ok, refused := s.Lookup(resp2.Secret); ok || !refused {
 		t.Fatalf("expected disabled user key to be refused, ok=%v refused=%v", ok, refused)
 	}
 

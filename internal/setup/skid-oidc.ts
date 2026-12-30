@@ -7,9 +7,10 @@
  */
 import { Plugin, Provider } from "@opencode/plugin/effect";
 import { Effect } from "effect";
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { homedir, hostname, release, type as osType } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 interface MachineInfo {
   id?: string;
@@ -37,7 +38,6 @@ const configRoot = () =>
     : join(homedir(), ".config");
 
 const tokenFile = () => join(configRoot(), "skid", "oidc-tokens.json");
-const accessTokenFile = () => join(configRoot(), "skid", "oidc-access-token");
 const machineFile = () => join(configRoot(), "skid", "machine.json");
 
 let cachedMachine: MachineInfo | null = null;
@@ -66,58 +66,26 @@ function readTokens(): TokenData | undefined {
   }
 }
 
-function writePrivate(path: string, content: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
-  if (process.platform !== "win32") {
-    try {
-      chmodSync(tmp, 0o600);
-    } catch {
-      // ignore
-    }
-  }
-  renameSync(tmp, path);
-}
-
-async function refreshTokens(data: TokenData): Promise<string | undefined> {
-  if (!data.token_endpoint || !data.client_id || !data.refresh_token) {
-    return data.access_token;
-  }
-  const body = new URLSearchParams({
-    grant_type: "refresh_token",
-    client_id: data.client_id,
-    refresh_token: data.refresh_token,
+// Legacy OIDC refresh delegates to skid-auth so all token-file writes share
+// skid-auth's OS lock (flock on POSIX, named Mutex on Windows) and cannot
+// overwrite a concurrent `login` device key.
+function refreshViaAuthHelper(): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const cmd = process.platform === "win32" ? "powershell" : join(homedir(), ".local", "bin", "skid-auth");
+    const args =
+      process.platform === "win32"
+        ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(configRoot(), "skid", "skid-auth.ps1"), "token"]
+        : ["token"];
+    execFile(cmd, args, { timeout: 30_000, windowsHide: true }, (err, stdout) => {
+      if (err) {
+        const fresh = readTokens();
+        resolve(fresh?.device_key);
+        return;
+      }
+      const token = stdout.trim();
+      resolve(token || readTokens()?.device_key);
+    });
   });
-  const resp = await fetch(data.token_endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body,
-  });
-  if (!resp.ok) return undefined;
-  const tok = (await resp.json()) as {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-  };
-  if (!tok.access_token) return undefined;
-  const updated: TokenData = {
-    ...data,
-    access_token: tok.access_token,
-    refresh_token: tok.refresh_token || data.refresh_token,
-    expires_at: Date.now() / 1000 + Number(tok.expires_in ?? 300),
-  };
-  const current = readTokens();
-  if (current?.device_key) {
-    return current.device_key;
-  }
-  try {
-    writePrivate(tokenFile(), JSON.stringify(updated, null, 2) + "\n");
-    writePrivate(accessTokenFile(), updated.access_token + "\n");
-  } catch {
-    // non-fatal if disk write fails; in-memory token still works
-  }
-  return updated.access_token;
 }
 
 async function getAccessToken(forceRefresh = false): Promise<string | undefined> {
@@ -131,7 +99,7 @@ async function getAccessToken(forceRefresh = false): Promise<string | undefined>
     return data.access_token;
   }
   if (!inFlightRefresh) {
-    inFlightRefresh = refreshTokens(data).finally(() => {
+    inFlightRefresh = refreshViaAuthHelper().finally(() => {
       inFlightRefresh = null;
     });
   }

@@ -891,7 +891,8 @@ func (s *Store) UpdateOIDCClient(userID, clientID string, p OIDCClientPatch) (OI
 	return *c, nil
 }
 
-// DeleteOIDCClient removes one OIDC client from a user.
+// DeleteOIDCClient removes one OIDC client from a user and revokes any
+// persistent device keys associated with that client atomically.
 func (s *Store) DeleteOIDCClient(userID, clientID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -899,11 +900,21 @@ func (s *Store) DeleteOIDCClient(userID, clientID string) error {
 	if ui < 0 {
 		return ErrNotFound
 	}
-	ci := slices.IndexFunc(s.data.Users[ui].OIDCClients, func(c OIDCClient) bool { return c.ID == clientID })
+	u := &s.data.Users[ui]
+	ci := slices.IndexFunc(u.OIDCClients, func(c OIDCClient) bool { return c.ID == clientID })
 	if ci < 0 {
 		return ErrNotFound
 	}
-	s.data.Users[ui].OIDCClients = slices.Delete(s.data.Users[ui].OIDCClients, ci, ci+1)
+	u.OIDCClients = slices.Delete(u.OIDCClients, ci, ci+1)
+	kept := u.Keys[:0]
+	for _, k := range u.Keys {
+		if k.OIDCClientID == clientID {
+			s.data.Tombstones = append(s.data.Tombstones, tombstone{Hash: k.Hash, UserID: userID, KeyID: k.ID})
+			continue
+		}
+		kept = append(kept, k)
+	}
+	u.Keys = kept
 	return s.saveLocked()
 }
 

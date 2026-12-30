@@ -257,6 +257,9 @@ function Invoke-Login([string]$BaseUrl) {
     $acq = $false
     try {
       try { $acq = $m.WaitOne([TimeSpan]::FromSeconds(30)) } catch [System.Threading.AbandonedMutexException] { $acq = $true }
+      if (-not $acq) {
+        throw 'skid-auth: timed out waiting for token lock'
+      }
       Save-Tokens ([pscustomobject]@{
         auth_mode  = 'device_key'
         upstream   = $BaseUrl
@@ -287,6 +290,9 @@ function Invoke-Login([string]$BaseUrl) {
   $acq = $false
   try {
     try { $acq = $m.WaitOne([TimeSpan]::FromSeconds(30)) } catch [System.Threading.AbandonedMutexException] { $acq = $true }
+    if (-not $acq) {
+      throw 'skid-auth: timed out waiting for token lock'
+    }
     Save-Tokens ([pscustomobject]@{
       upstream       = $BaseUrl
       issuer         = $issuer

@@ -656,28 +656,85 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                         break
                     head.extend(chunk)
                 if head:
-                    first_line = bytes(head).split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
+                    sep = head.find(b"\r\n\r\n")
+                    if sep >= 0:
+                        raw_headers = bytes(head[:sep])
+                        initial_body = bytes(head[sep + 4:])
+                    else:
+                        raw_headers = bytes(head)
+                        initial_body = b""
+                    header_lines = raw_headers.decode("latin-1", errors="replace").split("\r\n")
+                    first_line = header_lines[0] if header_lines else ""
                     parts = first_line.split(" ", 2)
                     status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
-                    if is_device_key and status in (401, 403):
-                        up = (upstream_override or saved_upstream).rstrip("/")
-                        if status == 401:
-                            notify_reauth("skid sign-in required", f"Device key was rejected. Run: skid-auth login --upstream {up}")
-                        else:
-                            extra = bytes(head)
-                            if b"API key disabled" not in extra and b"OIDC client disabled" not in extra:
-                                try:
-                                    upstream_sock.settimeout(1.0)
-                                    tail = upstream_sock.recv(4096)
-                                    if tail:
-                                        head.extend(tail)
-                                except OSError:
-                                    pass
-                            if b"API key disabled" in head or b"OIDC client disabled" in head:
-                                notify_reauth("skid access denied", f"Device key is disabled. Run: skid-auth login --upstream {up}")
-                    client_sock.sendall(bytes(head))
                     if status and status != 101:
+                        content_len: int | None = None
+                        is_chunked = False
+                        for hline in header_lines[1:]:
+                            if ":" not in hline:
+                                continue
+                            hk, hv = hline.split(":", 1)
+                            hkl = hk.strip().lower()
+                            hvv = hv.strip()
+                            if hkl == "content-length" and hvv.isdigit():
+                                content_len = int(hvv)
+                            elif hkl == "transfer-encoding" and "chunked" in hvv.lower():
+                                is_chunked = True
+                        client_sock.sendall(raw_headers + (b"\r\n\r\n" if sep >= 0 else b""))
+                        inspect = bytearray()
+                        pending = initial_body
+                        remaining = (content_len - len(initial_body)) if content_len is not None else None
+                        if pending:
+                            if len(inspect) < 4096:
+                                inspect.extend(pending[:4096 - len(inspect)])
+                            client_sock.sendall(pending)
+                        upstream_sock.settimeout(5.0)
+                        while True:
+                            if remaining is not None and remaining <= 0:
+                                break
+                            if is_chunked and (b"\r\n0\r\n\r\n" in inspect or bytes(pending).endswith(b"0\r\n\r\n")):
+                                break
+                            want = min(8192, remaining) if remaining is not None else 8192
+                            try:
+                                chunk = upstream_sock.recv(want)
+                            except OSError:
+                                break
+                            if not chunk:
+                                break
+                            pending = chunk
+                            if len(inspect) < 4096:
+                                inspect.extend(chunk[:4096 - len(inspect)])
+                            client_sock.sendall(chunk)
+                            if remaining is not None:
+                                remaining -= len(chunk)
+                        if is_device_key and status in (401, 403):
+                            up = (upstream_override or saved_upstream).rstrip("/")
+                            if status == 401:
+                                notify_reauth("skid sign-in required", f"Device key was rejected. Run: skid-auth login --upstream {up}")
+                            else:
+                                body_check = bytes(inspect)
+                                if is_chunked:
+                                    decoded = bytearray()
+                                    pos = 0
+                                    while pos < len(body_check):
+                                        eol = body_check.find(b"\r\n", pos)
+                                        if eol < 0:
+                                            break
+                                        size_hex = body_check[pos:eol].split(b";", 1)[0].strip()
+                                        try:
+                                            csize = int(size_hex, 16)
+                                        except ValueError:
+                                            break
+                                        if csize == 0:
+                                            break
+                                        start = eol + 2
+                                        decoded.extend(body_check[start:start + csize])
+                                        pos = start + csize + 2
+                                    body_check = bytes(decoded)
+                                if b"API key disabled" in body_check or b"OIDC client disabled" in body_check:
+                                    notify_reauth("skid access denied", f"Device key is disabled. Run: skid-auth login --upstream {up}")
                         return
+                    client_sock.sendall(bytes(head))
                 upstream_sock.settimeout(None)
                 while True:
                     rlist, _, _ = select.select([client_sock, upstream_sock], [], [], 60)
