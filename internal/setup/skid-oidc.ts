@@ -107,6 +107,10 @@ async function refreshTokens(data: TokenData): Promise<string | undefined> {
     refresh_token: tok.refresh_token || data.refresh_token,
     expires_at: Date.now() / 1000 + Number(tok.expires_in ?? 300),
   };
+  const current = readTokens();
+  if (current?.device_key) {
+    return current.device_key;
+  }
   try {
     writePrivate(tokenFile(), JSON.stringify(updated, null, 2) + "\n");
     writePrivate(accessTokenFile(), updated.access_token + "\n");
@@ -138,12 +142,14 @@ export default Plugin.define({
   id: "skid-oidc",
   effect: Effect.fn("skid-oidc")(function* (ctx) {
     const providerID = Provider.ID.make("skid");
+    let lastSentToken: string | undefined;
     yield* ctx.session.hook(
       "http.request",
       (u) =>
         Effect.promise(async () => {
           const token = await getAccessToken(false);
           if (token) {
+            lastSentToken = token;
             u.request.headers.set("authorization", `Bearer ${token}`);
             const m = getMachineInfo();
             if (m.id) u.request.headers.set("x-skid-machine-id", m.id);
@@ -159,6 +165,13 @@ export default Plugin.define({
       (u) =>
         Effect.promise(async () => {
           if (u.error.status !== 401 || u.attempt !== 1) return;
+          const current = readTokens();
+          if (current?.device_key) {
+            if (lastSentToken && current.device_key !== lastSentToken) {
+              u.decision = { retry: true, delay: 0 };
+            }
+            return;
+          }
           const token = await getAccessToken(true);
           if (token) {
             u.decision = { retry: true, delay: 0 };

@@ -99,6 +99,7 @@ type Key struct {
 	Scope         *Scope   `json:"scope,omitempty"`
 	Limits        Limits   `json:"limits"`
 	Machine       *Machine `json:"machine,omitempty"`
+	OIDCClientID  string   `json:"oidc_client_id,omitempty"`
 }
 
 // OIDCClient is a machine or harness that authenticated via an OIDC Bearer token.
@@ -415,6 +416,11 @@ func (s *Store) Lookup(key string) (grant Grant, ok, refused bool) {
 	if u.Disabled || k.Disabled || k.AdminDisabled {
 		return Grant{}, false, true
 	}
+	if k.OIDCClientID != "" {
+		if ci := slices.IndexFunc(u.OIDCClients, func(c OIDCClient) bool { return c.ID == k.OIDCClientID }); ci >= 0 && u.OIDCClients[ci].Disabled {
+			return Grant{}, false, true
+		}
+	}
 	return Grant{Key: key, UserID: u.ID, KeyID: k.ID, UserScope: u.Scope.ModelScope(), KeyScope: k.Scope.ModelScope(),
 		UserLimits: u.Limits, KeyLimits: k.Limits}, true, false
 }
@@ -584,7 +590,19 @@ type KeyPatch struct {
 // and never stored.
 func (s *Store) CreateKey(userID string, p KeyPatch) (Key, string, error) {
 	plain := KeyPrefix + randomHex(24)
-	k, err := s.addKey(userID, plain, p)
+	k, err := s.addKey(userID, plain, p, nil, "")
+	return k, plain, err
+}
+
+// CreateKeyWithDetectedMachine issues a new key for a user and persists
+// detected machine metadata and optional OIDC client association atomically.
+func (s *Store) CreateKeyWithDetectedMachine(userID string, p KeyPatch, m Machine, oidcClientID string) (Key, string, error) {
+	clean, err := cleanMachine(&m, "detected")
+	if err != nil {
+		return Key{}, "", err
+	}
+	plain := KeyPrefix + randomHex(24)
+	k, err := s.addKey(userID, plain, p, clean, cleanText(oidcClientID, maxLabelLength))
 	return k, plain, err
 }
 
@@ -594,10 +612,10 @@ func (s *Store) ImportKey(userID, plain string, p KeyPatch) (Key, error) {
 	if len(plain) < 16 {
 		return Key{}, fmt.Errorf("%w: the key is too short to be a client key", ErrInvalid)
 	}
-	return s.addKey(userID, plain, p)
+	return s.addKey(userID, plain, p, nil, "")
 }
 
-func (s *Store) addKey(userID, plain string, p KeyPatch) (Key, error) {
+func (s *Store) addKey(userID, plain string, p KeyPatch, detected *Machine, oidcClientID string) (Key, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ui := s.userIndexLocked(userID)
@@ -614,9 +632,12 @@ func (s *Store) addKey(userID, plain string, p KeyPatch) (Key, error) {
 	if _, exists := s.byHash[h]; exists {
 		return Key{}, fmt.Errorf("%w: that key is already a user's key or was deleted", ErrConflict)
 	}
-	k := Key{ID: newID("k_"), Hash: h, Last4: plain[len(plain)-4:], CreatedAt: s.now().UTC()}
+	k := Key{ID: newID("k_"), Hash: h, Last4: plain[len(plain)-4:], CreatedAt: s.now().UTC(), OIDCClientID: oidcClientID}
 	if err := applyKeyPatch(&k, p); err != nil {
 		return Key{}, err
+	}
+	if k.Machine == nil && detected != nil {
+		k.Machine = detected
 	}
 	s.data.Users[ui].Keys = append(s.data.Users[ui].Keys, k)
 	if err := s.saveLocked(); err != nil {

@@ -276,6 +276,9 @@ func TestWindowsSetupRestartsAndVerifiesProxy(t *testing.T) {
 		"device_key",
 		"function Show-AuthNotification",
 		"function Show-WorkerAuthNotification",
+		"function Test-AllowedProxyPath",
+		"MaximumRedirection",
+		"API key disabled|OIDC client disabled",
 		"[System.Threading.Monitor]::Enter($State.LogLock)",
 		"if ($oidcMode -and $proxyReady)",
 		"Set-Property $p.options 'baseURL' 'http://127.0.0.1:8318/v1'",
@@ -293,6 +296,9 @@ func TestWindowsSetupRestartsAndVerifiesProxy(t *testing.T) {
 		"/v1/skid/auth/oidc/cli-key",
 		"device_key",
 		"def notify_reauth",
+		"def _is_allowed_proxy_path",
+		"_NoRedirectHandler",
+		"OIDC client disabled",
 	} {
 		if !strings.Contains(bash, want) {
 			t.Fatalf("setup.sh missing %q", want)

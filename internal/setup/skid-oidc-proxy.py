@@ -198,26 +198,93 @@ def notify_reauth(title: str, message: str) -> None:
         pass
 
 
-def exchange_cli_key(upstream: str, access_token: str) -> dict | None:
-    info = load_machine_info()
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"unexpected redirect ({code})", headers, fp)
+
+
+_no_redirect_opener = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _is_allowed_proxy_path(method: str, raw_path: str) -> bool:
+    path = urllib.parse.urlsplit(raw_path).path
+    low = path.lower()
+    if "%" in low or "\\" in path or "/../" in path or path.endswith("/.."):
+        return False
+    norm = "/" + path.strip("/")
+    m = method.upper()
+    if m == "OPTIONS":
+        return False
+    allowed_exact = {
+        "/quota",
+        "/v1/models",
+        "/v1/responses",
+        "/v1/responses/compact",
+        "/backend-api/codex/responses",
+        "/backend-api/codex/responses/compact",
+        "/v1beta/models",
+        "/v1beta/interactions",
+        "/v1/chat/completions",
+        "/v1/completions",
+        "/v1/images/generations",
+        "/v1/images/edits",
+        "/v1/audio/speech",
+        "/v1/tts",
+        "/v1/messages",
+        "/v1/messages/count_tokens",
+        "/coding-agent/v1/models",
+        "/coding-agent/v1/credits",
+        "/v4/ai/language-model",
+    }
+    if norm in allowed_exact:
+        return True
+    for prefix in ("/v1/models/", "/v1beta/models/"):
+        if norm.startswith(prefix) and len(norm) > len(prefix):
+            return True
+    return False
+
+
+def _short_error(body: str, fallback: str) -> str:
+    body = body.strip()
+    if body:
+        try:
+            obj = json.loads(body)
+            if isinstance(obj, dict) and isinstance(obj.get("error"), str):
+                return obj["error"][:300]
+        except ValueError:
+            pass
+        return body[:300]
+    return fallback
+
+
+def exchange_cli_key(upstream: str, code: str, code_verifier: str, redirect_uri: str) -> dict | None:
+    payload = dict(load_machine_info())
+    payload.update({
+        "code": code,
+        "code_verifier": code_verifier,
+        "redirect_uri": redirect_uri,
+    })
     req = urllib.request.Request(
         upstream.rstrip("/") + "/v1/skid/auth/oidc/cli-key",
-        data=json.dumps(info).encode("utf-8"),
+        data=json.dumps(payload).encode("utf-8"),
         headers={
-            "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json",
             "User-Agent": f"skid-auth/1 ({platform.system()} {platform.machine()})",
         },
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        with _no_redirect_opener.open(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
-        body = exc.read().decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"failed to mint persistent CLI key (HTTP {exc.code}): {body or exc.reason}") from exc
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"failed to mint persistent CLI key (HTTP {exc.code}): {_short_error(body, exc.reason)}") from exc
+    secret = data.get("secret") if isinstance(data, dict) else None
+    if not isinstance(secret, str) or not secret.startswith("sk-skid-u-"):
+        raise RuntimeError("server returned malformed CLI key response")
+    return data
 
 
 def load_tokens() -> dict:
@@ -309,6 +376,24 @@ def cmd_login(upstream: str) -> None:
     if "error" in result:
         raise RuntimeError(f"OIDC sign-in failed: {result['error']}")
 
+    device_resp = exchange_cli_key(meta["upstream"], result["code"], verifier, redirect_uri)
+    if device_resp is not None:
+        key_obj = device_resp.get("key") or {}
+        key_id = key_obj.get("id", "")
+        with token_file_lock():
+            save_tokens({
+                "auth_mode": "device_key",
+                "upstream": meta["upstream"],
+                "key_id": key_id,
+                "device_key": device_resp["secret"],
+            })
+        print(
+            f"skid-oidc-proxy: signed in and saved persistent device key ({key_id or 'unknown'}) to {TOKEN_FILE}. "
+            f"Revoke anytime at {meta['upstream'].rstrip('/')}/management.html#/account",
+            file=sys.stderr,
+        )
+        return
+
     tok = http_json(meta["token_endpoint"], data={
         "grant_type": "authorization_code",
         "client_id": meta["client_id"],
@@ -319,28 +404,17 @@ def cmd_login(upstream: str) -> None:
     if not tok.get("access_token"):
         raise RuntimeError("token endpoint did not return access_token")
 
-    device_resp = exchange_cli_key(meta["upstream"], tok["access_token"])
-    if device_resp and device_resp.get("secret"):
-        key_obj = device_resp.get("key") or {}
-        save_tokens({
-            "auth_mode": "device_key",
-            "upstream": meta["upstream"],
-            "key_id": key_obj.get("id", ""),
-            "device_key": device_resp["secret"],
-        })
-        print("skid-oidc-proxy: signed in and saved persistent device key to", TOKEN_FILE, file=sys.stderr)
-        return
-
     now = time.time()
-    save_tokens({
-        "upstream": meta["upstream"],
-        "issuer": meta["issuer"],
-        "client_id": meta["client_id"],
-        "token_endpoint": meta["token_endpoint"],
-        "access_token": tok["access_token"],
-        "refresh_token": tok.get("refresh_token", ""),
-        "expires_at": now + float(tok.get("expires_in", 300)),
-    })
+    with token_file_lock():
+        save_tokens({
+            "upstream": meta["upstream"],
+            "issuer": meta["issuer"],
+            "client_id": meta["client_id"],
+            "token_endpoint": meta["token_endpoint"],
+            "access_token": tok["access_token"],
+            "refresh_token": tok.get("refresh_token", ""),
+            "expires_at": now + float(tok.get("expires_in", 300)),
+        })
     report_machine(meta["upstream"], tok["access_token"])
     print("skid-oidc-proxy: signed in and saved tokens to", TOKEN_FILE, file=sys.stderr)
 
@@ -402,6 +476,15 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+
+            if not _is_allowed_proxy_path(self.command, self.path):
+                err = json.dumps({"error": {"message": "skid-oidc-proxy: route not allowed"}}).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.end_headers()
+                self.wfile.write(err)
                 return
 
             if self.headers.get("Upgrade", "").lower() == "websocket":
@@ -509,24 +592,34 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                 self.end_headers()
 
                 try:
-                    checked_403 = False
+                    def _emit(data: bytes) -> None:
+                        if is_chunked and not has_len:
+                            self.wfile.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+                        else:
+                            self.wfile.write(data)
+                        self.wfile.flush()
+
+                    if is_device_key and resp.status == 403:
+                        buf = bytearray()
+                        while len(buf) < 4096:
+                            chunk = resp.read1(4096 - len(buf)) if hasattr(resp, "read1") else resp.read(4096 - len(buf))
+                            if not chunk:
+                                break
+                            buf.extend(chunk)
+                        if b"API key disabled" in buf or b"OIDC client disabled" in buf:
+                            up = (upstream_override or saved_upstream).rstrip("/")
+                            notify_reauth(
+                                "skid access denied",
+                                f"Device key is disabled. Run: skid-auth login --upstream {up}",
+                            )
+                        if buf:
+                            _emit(bytes(buf))
+
                     while True:
                         chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(8192)
                         if not chunk:
                             break
-                        if is_device_key and resp.status == 403 and not checked_403:
-                            checked_403 = True
-                            if b"API key disabled" in chunk[:1024]:
-                                up = (upstream_override or saved_upstream).rstrip("/")
-                                notify_reauth(
-                                    "skid access denied",
-                                    f"Device key is disabled. Run: skid-auth login --upstream {up}",
-                                )
-                        if is_chunked and not has_len:
-                            self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
-                        else:
-                            self.wfile.write(chunk)
-                        self.wfile.flush()
+                        _emit(chunk)
                     if is_chunked and not has_len:
                         self.wfile.write(b"0\r\n\r\n")
                         self.wfile.flush()
@@ -536,6 +629,7 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
 
         def _proxy_websocket(self) -> None:
             access_token, saved_upstream = tokens.get_token()
+            is_device_key = getattr(tokens, "refreshable", True) and access_token.startswith("sk-skid-u-")
             target = urllib.parse.urlsplit(upstream_override or saved_upstream)
             port = target.port or (443 if target.scheme == "https" else 80)
             raw_sock = socket.create_connection((target.hostname, port), timeout=30)
@@ -553,9 +647,38 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                 lines.append(f"{k}: {v}\r\n")
             lines.append(f"Authorization: Bearer {access_token}\r\n\r\n")
             upstream_sock.sendall("".join(lines).encode("utf-8"))
-            upstream_sock.settimeout(None)
             client_sock = self.connection
             try:
+                head = bytearray()
+                while b"\r\n\r\n" not in head and len(head) < 16384:
+                    chunk = upstream_sock.recv(4096)
+                    if not chunk:
+                        break
+                    head.extend(chunk)
+                if head:
+                    first_line = bytes(head).split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
+                    parts = first_line.split(" ", 2)
+                    status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+                    if is_device_key and status in (401, 403):
+                        up = (upstream_override or saved_upstream).rstrip("/")
+                        if status == 401:
+                            notify_reauth("skid sign-in required", f"Device key was rejected. Run: skid-auth login --upstream {up}")
+                        else:
+                            extra = bytes(head)
+                            if b"API key disabled" not in extra and b"OIDC client disabled" not in extra:
+                                try:
+                                    upstream_sock.settimeout(1.0)
+                                    tail = upstream_sock.recv(4096)
+                                    if tail:
+                                        head.extend(tail)
+                                except OSError:
+                                    pass
+                            if b"API key disabled" in head or b"OIDC client disabled" in head:
+                                notify_reauth("skid access denied", f"Device key is disabled. Run: skid-auth login --upstream {up}")
+                    client_sock.sendall(bytes(head))
+                    if status and status != 101:
+                        return
+                upstream_sock.settimeout(None)
                 while True:
                     rlist, _, _ = select.select([client_sock, upstream_sock], [], [], 60)
                     if not rlist:
