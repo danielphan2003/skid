@@ -579,13 +579,21 @@ func oidcCreateCLIKey(c *gin.Context) {
 		kind = ""
 	}
 	patch := KeyPatch{
-		Name:    &label,
-		Machine: &Machine{Label: label, Kind: kind, Source: "detected"},
+		Name: &label,
 	}
 	k, secret, err := s.CreateKey(userID, patch)
 	if err != nil {
 		writeErr(c, err)
 		return
+	}
+	if err := s.ReportMachine(secret, Machine{Label: label, Kind: kind}); err != nil {
+		writeErr(c, err)
+		return
+	}
+	if updated, err := s.User(userID); err == nil {
+		if ki := slices.IndexFunc(updated.Keys, func(item Key) bool { return item.ID == k.ID }); ki >= 0 {
+			k = updated.Keys[ki]
+		}
 	}
 	c.JSON(http.StatusCreated, gin.H{
 		"key":     s.keyView(k),
