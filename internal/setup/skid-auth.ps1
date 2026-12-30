@@ -6,7 +6,8 @@ param(
   [string]$Command,
   [string]$Upstream = '',
   [string]$Listen = '127.0.0.1:8318',
-  [string]$KeyFile = ''
+  [string]$KeyFile = '',
+  [switch]$ForceRefresh
 )
 
 $ErrorActionPreference = 'Stop'
@@ -397,8 +398,8 @@ function Get-ValidToken([switch]$ForceRefresh, [string]$FailedToken = '') {
   })
 }
 
-function Invoke-Token {
-  $data = Get-ValidToken
+function Invoke-Token([switch]$Force) {
+  $data = Get-ValidToken -ForceRefresh:$Force
   Write-Output $data.access_token
 }
 
@@ -883,5 +884,5 @@ function Invoke-Serve([string]$BindAddr, [string]$UpstreamOverride, [string]$Sta
 }
 
 if ($Command -eq 'login') { Invoke-Login $Upstream }
-elseif ($Command -eq 'token') { Invoke-Token }
+elseif ($Command -eq 'token') { Invoke-Token -Force:$ForceRefresh }
 elseif ($Command -eq 'serve') { Invoke-Serve $Listen $Upstream $KeyFile }

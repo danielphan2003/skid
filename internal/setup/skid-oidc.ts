@@ -69,13 +69,21 @@ function readTokens(): TokenData | undefined {
 // Legacy OIDC refresh delegates to skid-auth so all token-file writes share
 // skid-auth's OS lock (flock on POSIX, named Mutex on Windows) and cannot
 // overwrite a concurrent `login` device key.
-function refreshViaAuthHelper(): Promise<string | undefined> {
+function refreshViaAuthHelper(forceRefresh: boolean): Promise<string | undefined> {
   return new Promise((resolve) => {
     const cmd = process.platform === "win32" ? "powershell" : join(homedir(), ".local", "bin", "skid-auth");
     const args =
       process.platform === "win32"
-        ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(configRoot(), "skid", "skid-auth.ps1"), "token"]
-        : ["token"];
+        ? [
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            join(configRoot(), "skid", "skid-auth.ps1"),
+            "token",
+            ...(forceRefresh ? ["-ForceRefresh"] : []),
+          ]
+        : ["token", ...(forceRefresh ? ["--force-refresh"] : [])];
     execFile(cmd, args, { timeout: 30_000, windowsHide: true }, (err, stdout) => {
       if (err) {
         const fresh = readTokens();
@@ -99,7 +107,7 @@ async function getAccessToken(forceRefresh = false): Promise<string | undefined>
     return data.access_token;
   }
   if (!inFlightRefresh) {
-    inFlightRefresh = refreshViaAuthHelper().finally(() => {
+    inFlightRefresh = refreshViaAuthHelper(forceRefresh).finally(() => {
       inFlightRefresh = null;
     });
   }

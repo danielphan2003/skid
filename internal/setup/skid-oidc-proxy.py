@@ -459,6 +459,68 @@ class TokenManager:
             return self._data["access_token"], self._data["upstream"]
 
 
+class _ChunkedBodyParser:
+    """Incrementally parses HTTP/1.1 chunked framing for response inspection."""
+
+    def __init__(self, max_decoded: int = 4096) -> None:
+        self._buf = bytearray()
+        self._state = "size"
+        self._remaining = 0
+        self._max_decoded = max_decoded
+        self.decoded = bytearray()
+        self.done = False
+
+    def feed(self, data: bytes) -> None:
+        if self.done or not data:
+            return
+        self._buf.extend(data)
+        while not self.done:
+            if self._state == "size":
+                eol = self._buf.find(b"\r\n")
+                if eol < 0:
+                    return
+                raw_size = bytes(self._buf[:eol]).split(b";", 1)[0].strip()
+                del self._buf[:eol + 2]
+                try:
+                    csize = int(raw_size, 16)
+                except ValueError:
+                    self.done = True
+                    return
+                if csize == 0:
+                    self._state = "trailers"
+                else:
+                    self._remaining = csize
+                    self._state = "data"
+            elif self._state == "data":
+                if not self._buf:
+                    return
+                take = min(self._remaining, len(self._buf))
+                chunk = bytes(self._buf[:take])
+                del self._buf[:take]
+                self._remaining -= take
+                if len(self.decoded) < self._max_decoded:
+                    self.decoded.extend(chunk[:self._max_decoded - len(self.decoded)])
+                if self._remaining == 0:
+                    self._state = "crlf"
+            elif self._state == "crlf":
+                if len(self._buf) < 2:
+                    return
+                if self._buf[:2] != b"\r\n":
+                    self.done = True
+                    return
+                del self._buf[:2]
+                self._state = "size"
+            elif self._state == "trailers":
+                if self._buf.startswith(b"\r\n"):
+                    del self._buf[:2]
+                    self.done = True
+                    return
+                eol = self._buf.find(b"\r\n")
+                if eol < 0:
+                    return
+                del self._buf[:eol + 2]
+
+
 def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[http.server.BaseHTTPRequestHandler]:
     ssl_ctx = ssl.create_default_context()
 
@@ -682,17 +744,19 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                                 is_chunked = True
                         client_sock.sendall(raw_headers + (b"\r\n\r\n" if sep >= 0 else b""))
                         inspect = bytearray()
-                        pending = initial_body
+                        chunk_parser = _ChunkedBodyParser(4096) if is_chunked else None
                         remaining = (content_len - len(initial_body)) if content_len is not None else None
-                        if pending:
-                            if len(inspect) < 4096:
-                                inspect.extend(pending[:4096 - len(inspect)])
-                            client_sock.sendall(pending)
+                        if initial_body:
+                            if chunk_parser is not None:
+                                chunk_parser.feed(initial_body)
+                            elif len(inspect) < 4096:
+                                inspect.extend(initial_body[:4096 - len(inspect)])
+                            client_sock.sendall(initial_body)
                         upstream_sock.settimeout(5.0)
                         while True:
                             if remaining is not None and remaining <= 0:
                                 break
-                            if is_chunked and (b"\r\n0\r\n\r\n" in inspect or bytes(pending).endswith(b"0\r\n\r\n")):
+                            if chunk_parser is not None and chunk_parser.done:
                                 break
                             want = min(8192, remaining) if remaining is not None else 8192
                             try:
@@ -701,8 +765,9 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                                 break
                             if not chunk:
                                 break
-                            pending = chunk
-                            if len(inspect) < 4096:
+                            if chunk_parser is not None:
+                                chunk_parser.feed(chunk)
+                            elif len(inspect) < 4096:
                                 inspect.extend(chunk[:4096 - len(inspect)])
                             client_sock.sendall(chunk)
                             if remaining is not None:
@@ -712,25 +777,7 @@ def make_handler(tokens: TokenManager, upstream_override: str | None) -> type[ht
                             if status == 401:
                                 notify_reauth("skid sign-in required", f"Device key was rejected. Run: skid-auth login --upstream {up}")
                             else:
-                                body_check = bytes(inspect)
-                                if is_chunked:
-                                    decoded = bytearray()
-                                    pos = 0
-                                    while pos < len(body_check):
-                                        eol = body_check.find(b"\r\n", pos)
-                                        if eol < 0:
-                                            break
-                                        size_hex = body_check[pos:eol].split(b";", 1)[0].strip()
-                                        try:
-                                            csize = int(size_hex, 16)
-                                        except ValueError:
-                                            break
-                                        if csize == 0:
-                                            break
-                                        start = eol + 2
-                                        decoded.extend(body_check[start:start + csize])
-                                        pos = start + csize + 2
-                                    body_check = bytes(decoded)
+                                body_check = bytes(chunk_parser.decoded) if chunk_parser is not None else bytes(inspect)
                                 if b"API key disabled" in body_check or b"OIDC client disabled" in body_check:
                                     notify_reauth("skid access denied", f"Device key is disabled. Run: skid-auth login --upstream {up}")
                         return
@@ -778,7 +825,8 @@ def main() -> int:
     p_login = sub.add_parser("login", help="Sign in via OIDC PKCE in the browser")
     p_login.add_argument("--upstream", required=True, help="skid base URL (e.g. https://citadel.c-137.me)")
 
-    sub.add_parser("token", help="Print a fresh OIDC access token")
+    p_token = sub.add_parser("token", help="Print a fresh OIDC access token")
+    p_token.add_argument("--force-refresh", action="store_true", help="Force refresh even if cached token is not expired")
 
     p_serve = sub.add_parser("serve", help="Run the local OIDC-authenticating reverse proxy")
     p_serve.add_argument("--upstream", default=None, help="Override upstream skid URL")
@@ -790,7 +838,7 @@ def main() -> int:
         cmd_login(args.upstream)
         return 0
     if args.cmd == "token":
-        tok, _ = TokenManager().get_token()
+        tok, _ = TokenManager().get_token(force_refresh=args.force_refresh)
         print(tok)
         return 0
     if args.cmd == "serve":
